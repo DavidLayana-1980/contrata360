@@ -1,0 +1,66 @@
+import 'dotenv/config';
+import express from 'express';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer as createViteServer } from 'vite';
+import { getOrCreateUser, getUserWithSubscriptions } from './src/db/users.ts';
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+async function startServer() {
+  const app = express();
+  const port = Number(process.env['PORT'] || 3000);
+  const appName = process.env['APP_NAME'] || 'NormaPublica EC';
+
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '5mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      appName,
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const identity = req.user!;
+      await getOrCreateUser(identity.uid, identity.email, identity.name);
+      const profile = await getUserWithSubscriptions(identity.uid);
+      res.json({
+        appName,
+        profile,
+      });
+    } catch (error: unknown) {
+      console.error('Failed to load /api/me:', error);
+      const message = error instanceof Error ? error.message : 'Error al consultar el perfil.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  if (process.env['NODE_ENV'] !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`[${appName}] Servidor escuchando en http://0.0.0.0:${port}`);
+  });
+}
+
+startServer().catch((error) => {
+  console.error('Error fatal al iniciar el servidor:', error);
+  process.exit(1);
+});

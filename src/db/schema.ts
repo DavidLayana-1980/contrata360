@@ -1,0 +1,735 @@
+import { relations } from 'drizzle-orm';
+import {
+  boolean,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgEnum,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
+
+// ============================================================================
+// ENUMS DE DOMINIO (Contratación Pública Ecuador — LOSNCP 2025 / DE 193 / DE 461)
+// ============================================================================
+
+export const organizationTypeEnum = pgEnum('organization_type', [
+  'ENTITY',
+  'SUPPLIER',
+  'CONSULTANT',
+]);
+
+export const entitySizeModeEnum = pgEnum('entity_size_mode', [
+  'STRICT_CORPORATE',
+  'SMALL_ENTITY_LT3',
+]);
+
+export const areaCodeEnum = pgEnum('area_code', [
+  'REQUIRENTE',
+  'PLANIFICACION_PAC',
+  'COMPRAS_PUBLICAS',
+  'FINANCIERO_PRESUPUESTO',
+  'JURIDICO',
+  'COMISION_TECNICA',
+  'MAXIMA_AUTORIDAD',
+  'ADMINISTRADOR_CONTRATO',
+  'FISCALIZADOR',
+  'TECNICO_RECEPCION',
+  'GUARDALMACEN_BODEGA',
+  'CONTABILIDAD_TESORERIA',
+  'AUDITORIA_INTERNA',
+  'PROVEEDOR_GERENCIA',
+  'PROVEEDOR_OFERTAS',
+  'PROVEEDOR_TECNICO',
+  'PROVEEDOR_FINANCIERO',
+]);
+
+export const userOperatingModeEnum = pgEnum('user_operating_mode', [
+  'ENTITY_MULTIAREA',
+  'INDIVIDUAL_SERVANT',
+  'SUPPLIER',
+  'CONSULTANT_MULTI_RUC',
+]);
+
+export const planAudienceEnum = pgEnum('plan_audience', [
+  'PUBLIC_SERVANT',
+  'ENTITY',
+  'SUPPLIER',
+  'CONSULTANT_MULTI_RUC',
+]);
+
+export const subscriptionOwnerTypeEnum = pgEnum('subscription_owner_type', [
+  'USER',
+  'ORGANIZATION',
+]);
+
+export const subscriptionStatusEnum = pgEnum('subscription_status', [
+  'ACTIVE',
+  'TRIAL',
+  'PAST_DUE',
+  'CANCELLED',
+]);
+
+export const requirementSeverityEnum = pgEnum('requirement_severity', [
+  'REQUIRED_BLOCKING',
+  'OPTIONAL_ADVISORY',
+]);
+
+export const onboardingDocStatusEnum = pgEnum('onboarding_doc_status', [
+  'VALID',
+  'EXPIRING_SOON',
+  'EXPIRED',
+  'MISSING',
+  'NOT_APPLICABLE',
+]);
+
+export const normativeLevelEnum = pgEnum('normative_level', [
+  'LEGAL',
+  'INTERNAL_POLICY',
+  'BEST_PRACTICE',
+]);
+
+export const procedureTypeEnum = pgEnum('procedure_type', [
+  'CATALOGO_ELECTRONICO',
+  'INFIMA_CUANTIA',
+  'SUBASTA_INVERSA',
+  'LICITACION',
+  'CONCURSO_CONSULTORIA',
+  'GIRO_ESPECIFICO_NEGOCIO',
+  'REGIMEN_ESPECIAL',
+]);
+
+export const processPhaseEnum = pgEnum('process_phase', [
+  'PREPARATORIA',
+  'PRECONTRACTUAL',
+  'CONTRACTUAL',
+  'CIERRE_EVALUACION',
+]);
+
+export const taskStatusEnum = pgEnum('task_status', [
+  'PENDING',
+  'IN_PROGRESS',
+  'RETURNED',
+  'COMPLETED',
+  'BLOCKED',
+]);
+
+export const returnCategoryEnum = pgEnum('return_category', [
+  'LEGAL',
+  'INTERNAL_POLICY',
+  'TECHNICAL_NUMERIC',
+]);
+
+export const documentVisibilityEnum = pgEnum('document_visibility', [
+  'PRIVATE_ORG',
+  'SHARED_CONTRACT',
+  'PUBLIC_TEMPLATE',
+]);
+
+export const antivirusStatusEnum = pgEnum('antivirus_status', [
+  'PASS',
+  'WARN',
+  'FAIL',
+]);
+
+export const bidDecisionEnum = pgEnum('bid_decision', [
+  'ANALYZING',
+  'GO',
+  'NO_GO',
+  'SUBMITTED',
+  'AWARDED',
+  'NOT_AWARDED',
+]);
+
+// ============================================================================
+// 1. IDENTIDAD, ORGANIZACIONES MULTI-ÁREA Y CONSULTORÍA MULTI-RUC
+// ============================================================================
+
+export const users = pgTable(
+  'users',
+  {
+    id: serial('id').primaryKey(),
+    uid: text('uid').notNull().unique(),
+    email: text('email').notNull(),
+    fullName: text('full_name').notNull().default(''),
+    sercopCertNumber: text('sercop_cert_number'),
+    sercopCertExpiresAt: timestamp('sercop_cert_expires_at'),
+    defaultMode: userOperatingModeEnum('default_mode').notNull().default('ENTITY_MULTIAREA'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_users_email').on(table.email)],
+);
+
+export const organizations = pgTable(
+  'organizations',
+  {
+    id: serial('id').primaryKey(),
+    type: organizationTypeEnum('type').notNull(),
+    name: text('name').notNull(),
+    ruc: text('ruc').notNull(),
+    entitySizeMode: entitySizeModeEnum('entity_size_mode').notNull().default('STRICT_CORPORATE'),
+    genEnabled: boolean('gen_enabled').notNull().default(false),
+    genSercopResolution: text('gen_sercop_resolution'),
+    genReglamentoPublishedAt: timestamp('gen_reglamento_published_at'),
+    genAllowedCpcs: jsonb('gen_allowed_cpcs').$type<string[]>().notNull().default([]),
+    internalSlaConfig: jsonb('internal_sla_config')
+      .$type<Record<string, number>>()
+      .notNull()
+      .default({
+        REQUIRENTE: 24,
+        PLANIFICACION_PAC: 16,
+        COMPRAS_PUBLICAS: 24,
+        FINANCIERO_PRESUPUESTO: 16,
+        JURIDICO: 24,
+        MAXIMA_AUTORIDAD: 16,
+        GUARDALMACEN_BODEGA: 16,
+        CONTABILIDAD_TESORERIA: 24,
+      }),
+    holidayCalendar: jsonb('holiday_calendar').$type<string[]>().notNull().default([]),
+    createdByUserId: integer('created_by_user_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_organizations_ruc_type').on(table.ruc, table.type),
+    index('idx_organizations_type').on(table.type),
+  ],
+);
+
+export const organizationMemberships = pgTable(
+  'organization_memberships',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    areaCode: areaCodeEnum('area_code').notNull(),
+    jobTitle: text('job_title').notNull().default(''),
+    isOrgAdmin: boolean('is_org_admin').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_membership_org_user_area').on(
+      table.organizationId,
+      table.userId,
+      table.areaCode,
+    ),
+    index('idx_membership_user').on(table.userId),
+  ],
+);
+
+export const consultantClientRucs = pgTable(
+  'consultant_client_rucs',
+  {
+    id: serial('id').primaryKey(),
+    consultantOrgId: integer('consultant_org_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    supplierOrgId: integer('supplier_org_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    grantedByUserId: integer('granted_by_user_id').references(() => users.id),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_consultant_supplier_pair').on(table.consultantOrgId, table.supplierOrgId),
+  ],
+);
+
+// ============================================================================
+// 2. MONETIZACIÓN MODULAR (PLANS, SUBSCRIPTIONS, ENTITLEMENTS)
+// ============================================================================
+
+export const plans = pgTable('plans', {
+  id: serial('id').primaryKey(),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull(),
+  description: text('description').notNull().default(''),
+  audience: planAudienceEnum('audience').notNull(),
+  billingCycle: text('billing_cycle').notNull().default('MONTHLY'),
+  priceUsd: numeric('price_usd', { precision: 10, scale: 2 }).notNull().default('0.00'),
+  entitlementsJson: jsonb('entitlements_json')
+    .$type<Record<string, boolean | number>>()
+    .notNull()
+    .default({}),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const subscriptions = pgTable(
+  'subscriptions',
+  {
+    id: serial('id').primaryKey(),
+    ownerType: subscriptionOwnerTypeEnum('owner_type').notNull(),
+    ownerUserId: integer('owner_user_id').references(() => users.id, { onDelete: 'cascade' }),
+    ownerOrgId: integer('owner_org_id').references(() => organizations.id, { onDelete: 'cascade' }),
+    planId: integer('plan_id')
+      .references(() => plans.id)
+      .notNull(),
+    status: subscriptionStatusEnum('status').notNull().default('ACTIVE'),
+    creditBalance: integer('credit_balance').notNull().default(0),
+    currentPeriodStart: timestamp('current_period_start').defaultNow().notNull(),
+    currentPeriodEnd: timestamp('current_period_end'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_subscriptions_owner_user').on(table.ownerUserId),
+    index('idx_subscriptions_owner_org').on(table.ownerOrgId),
+  ],
+);
+
+export const entitlements = pgTable(
+  'entitlements',
+  {
+    id: serial('id').primaryKey(),
+    subscriptionId: integer('subscription_id')
+      .references(() => subscriptions.id, { onDelete: 'cascade' })
+      .notNull(),
+    featureKey: text('feature_key').notNull(),
+    isEnabled: boolean('is_enabled').notNull().default(true),
+    numericLimit: integer('numeric_limit'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('uq_entitlement_sub_feature').on(table.subscriptionId, table.featureKey)],
+);
+
+// ============================================================================
+// 3. MOTOR NORMATIVO VERSIONADO Y CATÁLOGO CPC NIVEL 9
+// ============================================================================
+
+export const normativeVersions = pgTable('normative_versions', {
+  id: serial('id').primaryKey(),
+  code: text('code').notNull().unique(),
+  title: text('title').notNull(),
+  effectiveFrom: timestamp('effective_from').notNull(),
+  effectiveTo: timestamp('effective_to'),
+  summary: text('summary').notNull().default(''),
+  isCurrent: boolean('is_current').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const normativeRules = pgTable(
+  'normative_rules',
+  {
+    id: serial('id').primaryKey(),
+    normativeVersionId: integer('normative_version_id')
+      .references(() => normativeVersions.id, { onDelete: 'cascade' })
+      .notNull(),
+    ruleCode: text('rule_code').notNull(),
+    phase: processPhaseEnum('phase'),
+    procedureType: procedureTypeEnum('procedure_type'),
+    level: normativeLevelEnum('level').notNull().default('LEGAL'),
+    citation: text('citation').notNull(),
+    literalText: text('literal_text').notNull(),
+    whatProceeds: text('what_proceeds').notNull(),
+    whatDoesNotProceed: text('what_does_not_proceed').notNull(),
+    isBlocking: boolean('is_blocking').notNull().default(true),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_rule_version_code').on(table.normativeVersionId, table.ruleCode),
+    index('idx_rules_phase_proc').on(table.phase, table.procedureType),
+  ],
+);
+
+export const cpcCatalog = pgTable(
+  'cpc_catalog',
+  {
+    id: serial('id').primaryKey(),
+    code: text('code').notNull().unique(),
+    parentCode5: text('parent_code_5').notNull(),
+    description: text('description').notNull(),
+    isCatalogoElectronico: boolean('is_catalogo_electronico').notNull().default(false),
+    isRestricted: boolean('is_restricted').notNull().default(false),
+    requiresDesbloqueoFlow: boolean('requires_desbloqueo_flow').notNull().default(false),
+    isNormalized: boolean('is_normalized').notNull().default(true),
+    isConsultoria: boolean('is_consultoria').notNull().default(false),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_cpc_parent5').on(table.parentCode5)],
+);
+
+// ============================================================================
+// 4. ONBOARDING DOCUMENTAL DIFERENCIADO (OBLIGATORIO vs OPCIONAL POR ROL)
+// ============================================================================
+
+export const onboardingRequirements = pgTable('onboarding_requirements', {
+  id: serial('id').primaryKey(),
+  code: text('code').notNull().unique(),
+  targetMode: userOperatingModeEnum('target_mode').notNull(),
+  roleScope: areaCodeEnum('role_scope'),
+  title: text('title').notNull(),
+  description: text('description').notNull(),
+  severity: requirementSeverityEnum('severity').notNull(),
+  unlockedCapabilities: jsonb('unlocked_capabilities').$type<string[]>().notNull().default([]),
+  warningWhenMissing: text('warning_when_missing').notNull(),
+  isActive: boolean('is_active').notNull().default(true),
+});
+
+export const onboardingDocuments = pgTable(
+  'onboarding_documents',
+  {
+    id: serial('id').primaryKey(),
+    ownerType: subscriptionOwnerTypeEnum('owner_type').notNull(),
+    ownerUserId: integer('owner_user_id').references(() => users.id, { onDelete: 'cascade' }),
+    ownerOrgId: integer('owner_org_id').references(() => organizations.id, { onDelete: 'cascade' }),
+    requirementId: integer('requirement_id')
+      .references(() => onboardingRequirements.id, { onDelete: 'cascade' })
+      .notNull(),
+    status: onboardingDocStatusEnum('status').notNull().default('MISSING'),
+    fileName: text('file_name'),
+    storageKey: text('storage_key'),
+    sha256Hash: text('sha256_hash'),
+    issuedAt: timestamp('issued_at'),
+    expiresAt: timestamp('expires_at'),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_onboarding_docs_user').on(table.ownerUserId, table.requirementId),
+    index('idx_onboarding_docs_org').on(table.ownerOrgId, table.requirementId),
+  ],
+);
+
+// ============================================================================
+// 5. EXPEDIENTES, SEGREGACIÓN (SoD), DOBLE RELOJ Y DEVOLUCIONES
+// ============================================================================
+
+export const processes = pgTable(
+  'processes',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    ownerUserId: integer('owner_user_id').references(() => users.id),
+    code: text('code').notNull().unique(),
+    soceCode: text('soce_code'),
+    title: text('title').notNull(),
+    objectDescription: text('object_description').notNull(),
+    procedureType: procedureTypeEnum('procedure_type').notNull(),
+    normativeVersionId: integer('normative_version_id')
+      .references(() => normativeVersions.id)
+      .notNull(),
+    cpcCode: text('cpc_code').notNull(),
+    cpcJustification: text('cpc_justification').notNull().default(''),
+    budgetUsd: numeric('budget_usd', { precision: 14, scale: 2 }).notNull(),
+    fiscalYear: integer('fiscal_year').notNull(),
+    currentPhase: processPhaseEnum('current_phase').notNull().default('PREPARATORIA'),
+    currentAreaCode: areaCodeEnum('current_area_code').notNull().default('REQUIRENTE'),
+    isGenProcess: boolean('is_gen_process').notNull().default(false),
+    awardedSupplierRuc: text('awarded_supplier_ruc'),
+    awardedSupplierName: text('awarded_supplier_name'),
+    legalDueAt: timestamp('legal_due_at'),
+    internalSlaDueAt: timestamp('internal_sla_due_at'),
+    internalPolicyExtraHours: numeric('internal_policy_extra_hours', { precision: 8, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    contractSignedAt: timestamp('contract_signed_at'),
+    requiresSercop04Retention: boolean('requires_sercop_04_retention').notNull().default(false),
+    status: text('status').notNull().default('ACTIVE'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_processes_org_year_cpc').on(table.organizationId, table.fiscalYear, table.cpcCode),
+    index('idx_processes_owner_user').on(table.ownerUserId),
+  ],
+);
+
+export const processParticipants = pgTable(
+  'process_participants',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id)
+      .notNull(),
+    areaCode: areaCodeEnum('area_code').notNull(),
+    processRole: text('process_role').notNull(),
+    hasVote: boolean('has_vote').notNull().default(true),
+    sodExceptionApproved: boolean('sod_exception_approved').notNull().default(false),
+    sodExceptionJustification: text('sod_exception_justification'),
+    excuseObjectionReason: text('excuse_objection_reason'),
+    assignedAt: timestamp('assigned_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_process_participant_role').on(table.processId, table.userId, table.areaCode),
+  ],
+);
+
+export const processTasks = pgTable(
+  'process_tasks',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    phase: processPhaseEnum('phase').notNull(),
+    areaCode: areaCodeEnum('area_code').notNull(),
+    title: text('title').notNull(),
+    parallelGroup: text('parallel_group'),
+    sequenceOrder: integer('sequence_order').notNull().default(1),
+    status: taskStatusEnum('status').notNull().default('PENDING'),
+    assignedUserId: integer('assigned_user_id').references(() => users.id),
+    enteredAt: timestamp('entered_at'),
+    completedAt: timestamp('completed_at'),
+    slaDueAt: timestamp('sla_due_at'),
+    legalDueAt: timestamp('legal_due_at'),
+    normativeRuleId: integer('normative_rule_id').references(() => normativeRules.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_tasks_process_phase').on(table.processId, table.phase)],
+);
+
+export const processReturns = pgTable(
+  'process_returns',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    taskId: integer('task_id').references(() => processTasks.id, { onDelete: 'set null' }),
+    fromAreaCode: areaCodeEnum('from_area_code').notNull(),
+    toAreaCode: areaCodeEnum('to_area_code').notNull(),
+    returnedByUserId: integer('returned_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    category: returnCategoryEnum('category').notNull(),
+    normativeRuleId: integer('normative_rule_id').references(() => normativeRules.id),
+    observedField: text('observed_field').notNull(),
+    reason: text('reason').notNull(),
+    requiredFix: text('required_fix').notNull(),
+    extraHoursAdded: numeric('extra_hours_added', { precision: 8, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    resolvedAt: timestamp('resolved_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_returns_process').on(table.processId)],
+);
+
+// ============================================================================
+// 6. PLANTILLAS PROPIAS (.docx/.xlsx), ANTIVIRUS NORMATIVO Y EXPEDIENTE DIGITAL
+// ============================================================================
+
+export const documentTemplates = pgTable(
+  'document_templates',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    docType: text('doc_type').notNull(),
+    name: text('name').notNull(),
+    isoCode: text('iso_code'),
+    isOfficialSercopInalterable: boolean('is_official_sercop_inalterable').notNull().default(false),
+    storageKey: text('storage_key'),
+    mappedVariables: jsonb('mapped_variables').$type<string[]>().notNull().default([]),
+    antivirusStatus: antivirusStatusEnum('antivirus_status').notNull().default('PASS'),
+    antivirusFindings: jsonb('antivirus_findings')
+      .$type<Array<{ severity: string; code: string; message: string; citation?: string }>>()
+      .notNull()
+      .default([]),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_templates_org_doctype').on(table.organizationId, table.docType)],
+);
+
+export const processDocuments = pgTable(
+  'process_documents',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    templateId: integer('template_id').references(() => documentTemplates.id, {
+      onDelete: 'set null',
+    }),
+    phase: processPhaseEnum('phase').notNull(),
+    docType: text('doc_type').notNull(),
+    fileName: text('file_name').notNull(),
+    storageKey: text('storage_key').notNull(),
+    sha256Hash: text('sha256_hash').notNull(),
+    version: integer('version').notNull().default(1),
+    visibility: documentVisibilityEnum('visibility').notNull().default('PRIVATE_ORG'),
+    hasElectronicSignature: boolean('has_electronic_signature').notNull().default(false),
+    uploadedByUserId: integer('uploaded_by_user_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_process_docs_process_phase').on(table.processId, table.phase)],
+);
+
+// ============================================================================
+// 7. WORKSPACE PROVEEDOR (BÓVEDA HABILITANTE Y MESA DE ANÁLISIS DE PLIEGOS/TDR)
+// ============================================================================
+
+export const supplierVaultItems = pgTable(
+  'supplier_vault_items',
+  {
+    id: serial('id').primaryKey(),
+    supplierOrgId: integer('supplier_org_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    category: text('category').notNull(),
+    title: text('title').notNull(),
+    fileName: text('file_name'),
+    storageKey: text('storage_key'),
+    sha256Hash: text('sha256_hash'),
+    issuedAt: timestamp('issued_at'),
+    expiresAt: timestamp('expires_at'),
+    status: onboardingDocStatusEnum('status').notNull().default('VALID'),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_vault_supplier_cat').on(table.supplierOrgId, table.category)],
+);
+
+export const bidAnalyses = pgTable(
+  'bid_analyses',
+  {
+    id: serial('id').primaryKey(),
+    supplierOrgId: integer('supplier_org_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    soceCode: text('soce_code').notNull(),
+    entityName: text('entity_name').notNull(),
+    processTitle: text('process_title').notNull(),
+    procedureType: procedureTypeEnum('procedure_type').notNull(),
+    cpcCode: text('cpc_code').notNull(),
+    budgetUsd: numeric('budget_usd', { precision: 14, scale: 2 }).notNull(),
+    decision: bidDecisionEnum('decision').notNull().default('ANALYZING'),
+    goNoGoReason: text('go_no_go_reason'),
+    pliegoStorageKey: text('pliego_storage_key'),
+    tdrStorageKey: text('tdr_storage_key'),
+    requirementsMatrixJson: jsonb('requirements_matrix_json')
+      .$type<Array<Record<string, unknown>>>()
+      .notNull()
+      .default([]),
+    evaluationParamsJson: jsonb('evaluation_params_json')
+      .$type<Array<Record<string, unknown>>>()
+      .notNull()
+      .default([]),
+    riskAlertsJson: jsonb('risk_alerts_json')
+      .$type<Array<Record<string, unknown>>>()
+      .notNull()
+      .default([]),
+    generatedQuestionsJson: jsonb('generated_questions_json')
+      .$type<Array<Record<string, unknown>>>()
+      .notNull()
+      .default([]),
+    createdByUserId: integer('created_by_user_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_bids_supplier').on(table.supplierOrgId)],
+);
+
+// ============================================================================
+// 8. BANCO DE REFERENCIAS / BUENAS PRÁCTICAS Y AUDITORÍA INMUTABLE (CGE)
+// ============================================================================
+
+export const knowledgeBankEntries = pgTable(
+  'knowledge_bank_entries',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    visibility: documentVisibilityEnum('visibility').notNull().default('PRIVATE_ORG'),
+    cpcCode: text('cpc_code').notNull(),
+    procedureType: procedureTypeEnum('procedure_type').notNull(),
+    title: text('title').notNull(),
+    summary: text('summary').notNull(),
+    lessonsLearned: text('lessons_learned').notNull().default(''),
+    sourceProcessId: integer('source_process_id').references(() => processes.id, {
+      onDelete: 'set null',
+    }),
+    isAnonymizedVerified: boolean('is_anonymized_verified').notNull().default(false),
+    templateDataJson: jsonb('template_data_json')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_knowledge_cpc_proc').on(table.cpcCode, table.procedureType)],
+);
+
+export const auditLogs = pgTable(
+  'audit_logs',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    processId: integer('process_id').references(() => processes.id, { onDelete: 'set null' }),
+    actorUserId: integer('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    actorAreaCode: areaCodeEnum('actor_area_code'),
+    action: text('action').notNull(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    payloadHash: text('payload_hash').notNull(),
+    detailsJson: jsonb('details_json').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_audit_org_created').on(table.organizationId, table.createdAt),
+    index('idx_audit_process_created').on(table.processId, table.createdAt),
+  ],
+);
+
+// ============================================================================
+// RELACIONES DRIZZLE
+// ============================================================================
+
+export const usersRelations = relations(users, ({ many }) => ({
+  memberships: many(organizationMemberships),
+  subscriptions: many(subscriptions),
+  onboardingDocuments: many(onboardingDocuments),
+}));
+
+export const organizationsRelations = relations(organizations, ({ many }) => ({
+  memberships: many(organizationMemberships),
+  subscriptions: many(subscriptions),
+  processes: many(processes),
+  onboardingDocuments: many(onboardingDocuments),
+  templates: many(documentTemplates),
+  vaultItems: many(supplierVaultItems),
+  bidAnalyses: many(bidAnalyses),
+}));
+
+export const subscriptionsRelations = relations(subscriptions, ({ one, many }) => ({
+  plan: one(plans, {
+    fields: [subscriptions.planId],
+    references: [plans.id],
+  }),
+  entitlements: many(entitlements),
+}));
+
+export const processesRelations = relations(processes, ({ one, many }) => ({
+  organization: one(organizations, {
+    fields: [processes.organizationId],
+    references: [organizations.id],
+  }),
+  normativeVersion: one(normativeVersions, {
+    fields: [processes.normativeVersionId],
+    references: [normativeVersions.id],
+  }),
+  participants: many(processParticipants),
+  tasks: many(processTasks),
+  returns: many(processReturns),
+  documents: many(processDocuments),
+}));

@@ -1,0 +1,50 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: normapublica-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${SQL_DB_NAME:-normapublica_dev}
+      POSTGRES_USER: ${SQL_ADMIN_USER:-postgres}
+      POSTGRES_PASSWORD: ${SQL_ADMIN_PASSWORD:-change_me_local_only}
+    ports:
+      - "${SQL_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SQL_ADMIN_USER:-postgres} -d ${SQL_DB_NAME:-normapublica_dev}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: normapublica-app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      APP_NAME: ${APP_NAME:-NormaPublica EC}
+      SQL_HOST: postgres
+      SQL_PORT: 5432
+      SQL_DB_NAME: ${SQL_DB_NAME:-normapublica_dev}
+      SQL_USER: ${SQL_ADMIN_USER:-postgres}
+      SQL_PASSWORD: ${SQL_ADMIN_PASSWORD:-change_me_local_only}
+      SQL_ADMIN_USER: ${SQL_ADMIN_USER:-postgres}
+      SQL_ADMIN_PASSWORD: ${SQL_ADMIN_PASSWORD:-change_me_local_only}
+      AUTH_PROVIDER: ${AUTH_PROVIDER:-firebase}
+      STORAGE_PROVIDER: local
+      STORAGE_LOCAL_DIR: /app/storage/documents
+    ports:
+      - "${PORT:-3000}:3000"
+    volumes:
+      - app_documents:/app/storage/documents
+
+volumes:
+  postgres_data:
+  app_documents:
