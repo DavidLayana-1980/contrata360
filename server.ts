@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { getOrCreateUser, getUserWithSubscriptions } from './src/db/users.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { workspaceRouter } from './src/routes/workspace.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -40,6 +41,9 @@ async function startServer() {
       res.status(500).json({ error: message });
     }
   });
+
+  // Rutas del Bloque 2: Identidad, Modalidad, Planes/Entitlements y Onboarding Documental
+  app.use('/api/workspace', workspaceRouter);
 
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({

@@ -1,0 +1,593 @@
+import { useState, type FormEvent } from 'react';
+import { Building2, Plus, ShieldCheck, UserCheck } from 'lucide-react';
+import { authFetch } from '../lib/firebase.ts';
+import {
+  MODE_LABELS,
+  type OperatingMode,
+  type WorkspaceBootstrap,
+} from '../types/workspace.ts';
+
+interface ModeAndOrgPanelProps {
+  data: WorkspaceBootstrap;
+  onChangeMode: (mode: OperatingMode) => void;
+  onRefresh: (override?: { mode?: OperatingMode; orgId?: number | null }) => Promise<void>;
+}
+
+export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPanelProps) {
+  const { mode, activeOrgId } = data.activeContext;
+
+  const [fullName, setFullName] = useState(data.user.fullName);
+  const [sercopCertNumber, setSercopCertNumber] = useState(data.user.sercopCertNumber ?? '');
+  const [sercopCertExpiresAt, setSercopCertExpiresAt] = useState(
+    data.user.sercopCertExpiresAt ? data.user.sercopCertExpiresAt.slice(0, 10) : '',
+  );
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const [orgType, setOrgType] = useState<'ENTITY' | 'SUPPLIER' | 'CONSULTANT'>(
+    mode === 'ENTITY_MULTIAREA'
+      ? 'ENTITY'
+      : mode === 'CONSULTANT_MULTI_RUC'
+        ? 'CONSULTANT'
+        : 'SUPPLIER',
+  );
+  const [orgName, setOrgName] = useState('');
+  const [orgRuc, setOrgRuc] = useState('');
+  const [entitySizeMode, setEntitySizeMode] = useState<'STRICT_CORPORATE' | 'SMALL_ENTITY_LT3'>(
+    'STRICT_CORPORATE',
+  );
+  const [creatingOrg, setCreatingOrg] = useState(false);
+
+  const [clientName, setClientName] = useState('');
+  const [clientRuc, setClientRuc] = useState('');
+  const [creatingClient, setCreatingClient] = useState(false);
+
+  const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const consultantOrg = data.memberships.find((m) => m.type === 'CONSULTANT') ?? null;
+  const activeEntity = data.memberships.find(
+    (m) => m.organizationId === activeOrgId && m.type === 'ENTITY',
+  );
+
+  const handleSaveProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/workspace/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          fullName: fullName.trim() || undefined,
+          defaultMode: mode,
+          sercopCertNumber: sercopCertNumber.trim() || null,
+          sercopCertExpiresAt: sercopCertExpiresAt
+            ? new Date(`${sercopCertExpiresAt}T23:59:59Z`).toISOString()
+            : null,
+        }),
+      });
+      const payload = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo actualizar tu perfil.');
+      await onRefresh();
+      setFeedback({ type: 'ok', text: 'Perfil y vigencia de Certificación SERCOP guardados.' });
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error guardando perfil.',
+      });
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleCreateOrg = async (e: FormEvent) => {
+    e.preventDefault();
+    setCreatingOrg(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/workspace/organizations', {
+        method: 'POST',
+        body: JSON.stringify({
+          type: orgType,
+          name: orgName.trim(),
+          ruc: orgRuc.trim(),
+          entitySizeMode,
+        }),
+      });
+      const payload = (await res.json()) as { organization?: { id: number }; error?: string };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo registrar la organización.');
+
+      setOrgName('');
+      setOrgRuc('');
+      const nextMode: OperatingMode =
+        orgType === 'ENTITY'
+          ? 'ENTITY_MULTIAREA'
+          : orgType === 'CONSULTANT'
+            ? 'CONSULTANT_MULTI_RUC'
+            : 'SUPPLIER';
+      await onRefresh({ mode: nextMode, orgId: payload.organization?.id ?? null });
+      setFeedback({ type: 'ok', text: 'Organización registrada correctamente en PostgreSQL.' });
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error creando organización.',
+      });
+    } finally {
+      setCreatingOrg(false);
+    }
+  };
+
+  const handleCreateClientRuc = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!consultantOrg) return;
+    setCreatingClient(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/api/workspace/organizations', {
+        method: 'POST',
+        body: JSON.stringify({
+          type: 'SUPPLIER',
+          name: clientName.trim(),
+          ruc: clientRuc.trim(),
+          parentConsultantOrgId: consultantOrg.organizationId,
+        }),
+      });
+      const payload = (await res.json()) as { organization?: { id: number }; error?: string };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo vincular el RUC cliente.');
+
+      setClientName('');
+      setClientRuc('');
+      await onRefresh({
+        mode: 'CONSULTANT_MULTI_RUC',
+        orgId: payload.organization?.id ?? null,
+      });
+      setFeedback({ type: 'ok', text: 'RUC cliente creado con bóveda aislada.' });
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error registrando RUC cliente.',
+      });
+    } finally {
+      setCreatingClient(false);
+    }
+  };
+
+  const handleToggleSodMode = async (newMode: 'STRICT_CORPORATE' | 'SMALL_ENTITY_LT3') => {
+    if (!activeEntity) return;
+    setFeedback(null);
+    try {
+      const res = await authFetch(
+        `/api/workspace/organizations/${activeEntity.organizationId}/settings`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ entitySizeMode: newMode }),
+        },
+      );
+      const payload = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo cambiar el modo SoD.');
+      await onRefresh();
+      setFeedback({ type: 'ok', text: 'Modo de segregación de funciones (SoD) actualizado.' });
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error actualizando modo SoD.',
+      });
+    }
+  };
+
+  const modeDescriptions: Array<{ mode: OperatingMode; title: string; summary: string }> = [
+    {
+      mode: 'ENTITY_MULTIAREA',
+      title: 'Entidad Contratante Multi-Área',
+      summary: 'Empresas Públicas, GADs y ministerios con segregación SoD, GEN y auditoría CGE.',
+    },
+    {
+      mode: 'INDIVIDUAL_SERVANT',
+      title: 'Mi Puesto Individual (Funcionario)',
+      summary: 'Opera tu rol puntual (Administrador, Requirente o Compras) sin esperar compra institucional.',
+    },
+    {
+      mode: 'SUPPLIER',
+      title: 'Proveedor / Oferente del Estado',
+      summary: 'Bóveda de habilitantes, cruce de CPCs RUP y análisis directo sobre Pliegos/TDR.',
+    },
+    {
+      mode: 'CONSULTANT_MULTI_RUC',
+      title: 'Consultor Multi-RUC',
+      summary: 'Administra múltiples empresas proveedoras con aislamiento estricto entre cada RUC.',
+    },
+  ];
+
+  return (
+    <div className="space-y-8">
+      <div>
+        <h2 className="text-2xl font-semibold tracking-tight text-slate-900">
+          Entorno de operación e identidad institucional
+        </h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Cambia de modalidad sin perder trazabilidad, configura tu Certificación SERCOP y administra
+          tus organizaciones o RUCs aislados.
+        </p>
+      </div>
+
+      {feedback && (
+        <div
+          className={`rounded-lg border px-4 py-3 text-sm ${
+            feedback.type === 'ok'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+              : 'border-red-200 bg-red-50 text-red-900'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
+
+      {/* Selector de modalidad */}
+      <section>
+        <h3 className="text-sm font-semibold text-slate-900">01. Selecciona cómo deseas operar</h3>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {modeDescriptions.map((item) => {
+            const active = mode === item.mode;
+            return (
+              <button
+                key={item.mode}
+                type="button"
+                onClick={() => onChangeMode(item.mode)}
+                className={`rounded-lg border p-4 text-left transition-colors ${
+                  active
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200 bg-white text-slate-900 hover:border-slate-400'
+                }`}
+              >
+                <p className="text-sm font-semibold">{item.title}</p>
+                <p
+                  className={`mt-1.5 text-xs leading-relaxed ${
+                    active ? 'text-slate-300' : 'text-slate-600'
+                  }`}
+                >
+                  {item.summary}
+                </p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Configuración de SoD si hay Entidad activa */}
+      {activeEntity && mode === 'ENTITY_MULTIAREA' && (
+        <section className="rounded-lg border border-slate-200 bg-white p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <ShieldCheck className="h-4 w-4 text-slate-700" />
+                <span>Gobierno de Segregación de Funciones (SoD) — {activeEntity.name}</span>
+              </div>
+              <p className="mt-1 text-xs text-slate-600">
+                RUC <span className="font-mono tabular-nums">{activeEntity.ruc}</span> · Carril GEN:{' '}
+                <span className={activeEntity.genEnabled ? 'font-medium text-emerald-700' : 'text-slate-500'}>
+                  {activeEntity.genEnabled
+                    ? `Habilitado (${activeEntity.genAllowedCpcs.length} CPCs)`
+                    : 'Bloqueado (solo Régimen Común)'}
+                </span>
+              </p>
+            </div>
+            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => void handleToggleSodMode('STRICT_CORPORATE')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  activeEntity.entitySizeMode === 'STRICT_CORPORATE'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Modo Estricto (EP / GAD)
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleToggleSodMode('SMALL_ENTITY_LT3')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  activeEntity.entitySizeMode === 'SMALL_ENTITY_LT3'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Entidad Pequeña (&lt; 3 servidores)
+              </button>
+            </div>
+          </div>
+          <p className="mt-3 text-xs text-slate-500">
+            En Modo Estricto el sistema bloquea roles incompatibles dentro del mismo proceso (NCI
+            401-01). En Entidad Pequeña permite la excepción legal registrando el justificativo
+            motivado para Contraloría.
+          </p>
+        </section>
+      )}
+
+      {/* Formularios: Perfil SERCOP + Registro de Organización */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-lg border border-slate-200 bg-white p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+            <UserCheck className="h-4 w-4 text-slate-700" />
+            <span>02. Perfil personal y Certificación SERCOP</span>
+          </div>
+          <p className="mt-1 text-xs text-slate-500">
+            Requerida por la reforma de octubre 2025 para servidores que operan fases de contratación.
+          </p>
+
+          <form onSubmit={(e) => void handleSaveProfile(e)} className="mt-4 space-y-4">
+            <div>
+              <label htmlFor="profile-name" className="block text-xs font-medium text-slate-700">
+                Nombre completo
+              </label>
+              <input
+                id="profile-name"
+                type="text"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="Ej. Ing. David Layana"
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="sercop-code" className="block text-xs font-medium text-slate-700">
+                  N.° Certificación SERCOP
+                </label>
+                <input
+                  id="sercop-code"
+                  type="text"
+                  value={sercopCertNumber}
+                  onChange={(e) => setSercopCertNumber(e.target.value)}
+                  placeholder="Ej. SERCOP-OP-2026-08421"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="sercop-exp" className="block text-xs font-medium text-slate-700">
+                  Vigencia certificación
+                </label>
+                <input
+                  id="sercop-exp"
+                  type="date"
+                  value={sercopCertExpiresAt}
+                  onChange={(e) => setSercopCertExpiresAt(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingProfile}
+              className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {savingProfile ? 'Guardando…' : 'Guardar perfil y modalidad por defecto'}
+            </button>
+          </form>
+        </section>
+
+        <section className="rounded-lg border border-slate-200 bg-white p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+            <Building2 className="h-4 w-4 text-slate-700" />
+            <span>03. Registrar Entidad, Proveedor o Consultora</span>
+          </div>
+          <p className="mt-1 text-xs text-slate-500">
+            Cada organización opera en su propia bóveda aislada identificada por su RUC de 13 dígitos.
+          </p>
+
+          <form onSubmit={(e) => void handleCreateOrg(e)} className="mt-4 space-y-4">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="org-type" className="block text-xs font-medium text-slate-700">
+                  Tipo de organización
+                </label>
+                <select
+                  id="org-type"
+                  value={orgType}
+                  onChange={(e) => setOrgType(e.target.value as 'ENTITY' | 'SUPPLIER' | 'CONSULTANT')}
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                >
+                  <option value="ENTITY">Entidad Contratante (EP / GAD / Estado)</option>
+                  <option value="SUPPLIER">Proveedor / Oferente</option>
+                  <option value="CONSULTANT">Consultora Multi-RUC</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="org-ruc" className="block text-xs font-medium text-slate-700">
+                  RUC (13 dígitos)
+                </label>
+                <input
+                  id="org-ruc"
+                  type="text"
+                  required
+                  maxLength={13}
+                  pattern="\d{13}"
+                  value={orgRuc}
+                  onChange={(e) => setOrgRuc(e.target.value.replace(/\D/g, ''))}
+                  placeholder="1768152560001"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="org-name" className="block text-xs font-medium text-slate-700">
+                Razón social / Nombre institucional
+              </label>
+              <input
+                id="org-name"
+                type="text"
+                required
+                value={orgName}
+                onChange={(e) => setOrgName(e.target.value)}
+                placeholder="Ej. Empresa Pública Municipal de Agua Potable EP"
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+
+            {orgType === 'ENTITY' && (
+              <div>
+                <label htmlFor="org-sod" className="block text-xs font-medium text-slate-700">
+                  Tamaño / Rigor SoD inicial
+                </label>
+                <select
+                  id="org-sod"
+                  value={entitySizeMode}
+                  onChange={(e) =>
+                    setEntitySizeMode(e.target.value as 'STRICT_CORPORATE' | 'SMALL_ENTITY_LT3')
+                  }
+                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                >
+                  <option value="STRICT_CORPORATE">Estricto (EP / GAD / Ministerio)</option>
+                  <option value="SMALL_ENTITY_LT3">Entidad pequeña (&lt; 3 servidores)</option>
+                </select>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={creatingOrg}
+              className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Plus className="h-4 w-4" />
+              {creatingOrg ? 'Registrando…' : 'Crear organización'}
+            </button>
+          </form>
+        </section>
+      </div>
+
+      {/* Consola Multi-RUC para Consultores */}
+      {mode === 'CONSULTANT_MULTI_RUC' && (
+        <section className="rounded-lg border border-slate-200 bg-white p-6">
+          <h3 className="text-sm font-semibold text-slate-900">
+            04. Cartera de Empresas Proveedoras (Consultor Multi-RUC)
+          </h3>
+          <p className="mt-1 text-xs text-slate-600">
+            Cada RUC cliente mantiene su propio Onboarding Documental, bóveda de habilitantes y
+            análisis de pliegos sin cruce de información.
+          </p>
+
+          {!consultantOrg ? (
+            <p className="mt-4 text-sm text-amber-800">
+              Primero registra tu organización de tipo &ldquo;Consultora Multi-RUC&rdquo; en el
+              formulario superior para vincular RUCs clientes.
+            </p>
+          ) : (
+            <div className="mt-4 grid gap-6 lg:grid-cols-2">
+              <form onSubmit={(e) => void handleCreateClientRuc(e)} className="space-y-3">
+                <p className="text-xs font-medium text-slate-700">
+                  Agregar nuevo RUC cliente a {consultantOrg.name}
+                </p>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    required
+                    value={clientName}
+                    onChange={(e) => setClientName(e.target.value)}
+                    placeholder="Razón social del proveedor"
+                    className="rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    required
+                    maxLength={13}
+                    pattern="\d{13}"
+                    value={clientRuc}
+                    onChange={(e) => setClientRuc(e.target.value.replace(/\D/g, ''))}
+                    placeholder="RUC (13 dígitos)"
+                    className="rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={creatingClient}
+                  className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {creatingClient ? 'Vinculando…' : 'Registrar RUC aislado'}
+                </button>
+              </form>
+
+              <div>
+                <p className="text-xs font-medium text-slate-700">
+                  RUCs vinculados ({data.clientRucs.length})
+                </p>
+                {data.clientRucs.length === 0 ? (
+                  <p className="mt-2 text-xs text-slate-500">
+                    Aún no has vinculado empresas clientes.
+                  </p>
+                ) : (
+                  <ul className="mt-2 divide-y divide-slate-200 border-t border-b border-slate-200">
+                    {data.clientRucs.map((c) => (
+                      <li key={c.linkId} className="flex items-center justify-between py-2.5 text-sm">
+                        <span className="font-medium text-slate-900">{c.name}</span>
+                        <span className="font-mono text-xs text-slate-500 tabular-nums">{c.ruc}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Tabla de organizaciones actuales del usuario */}
+      <section className="rounded-lg border border-slate-200 bg-white">
+        <div className="border-b border-slate-200 px-6 py-4">
+          <h3 className="text-sm font-semibold text-slate-900">
+            Organizaciones y membresías registradas
+          </h3>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Modalidad actual: {MODE_LABELS[mode]}
+          </p>
+        </div>
+
+        {data.memberships.length === 0 ? (
+          <div className="px-6 py-8 text-sm text-slate-500">
+            Aún no perteneces a ninguna organización. Si operas en modo{' '}
+            <strong className="font-medium text-slate-800">Mi Puesto Individual</strong>, puedes
+            trabajar directamente en Onboarding Documental sin registrar entidad.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
+                <tr>
+                  <th className="px-6 py-3">Organización</th>
+                  <th className="px-4 py-3">RUC</th>
+                  <th className="px-4 py-3">Tipo</th>
+                  <th className="px-4 py-3">Área asignada</th>
+                  <th className="px-4 py-3">Rigor SoD / GEN</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {data.memberships.map((m) => (
+                  <tr key={m.membershipId} className="hover:bg-slate-50">
+                    <td className="px-6 py-3 font-medium text-slate-900">{m.name}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums">
+                      {m.ruc}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">{m.type}</td>
+                    <td className="px-4 py-3 text-xs text-slate-600">
+                      {m.areaCode} · {m.isOrgAdmin ? 'Admin' : 'Operador'}
+                    </td>
+                    <td className="px-4 py-3 text-xs text-slate-600">
+                      {m.type === 'ENTITY'
+                        ? `${m.entitySizeMode === 'STRICT_CORPORATE' ? 'Estricto' : '< 3 servidores'} · GEN ${
+                            m.genEnabled ? 'Activo' : 'Inactivo'
+                          }`
+                        : 'Aislado por RUC'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
