@@ -838,5 +838,246 @@ workspaceRouter.post('/subscriptions/activate', async (req: AuthRequest, res) =>
 
     const createdSub = await db.transaction(async (tx) => {
       if (ownerType === 'USER') {
+ await tx
+          .update(subscriptions)
+          .set({ status: 'CANCELLED', updatedAt: new Date() })
+          .where(and(eq(subscriptions.ownerUserId, dbUser.id), eq(subscriptions.status, 'ACTIVE')));
+      } else if (organizationId) {
         await tx
-          .update(
+          .update(subscriptions)
+          .set({ status: 'CANCELLED', updatedAt: new Date() })
+          .where(
+            and(eq(subscriptions.ownerOrgId, organizationId), eq(subscriptions.status, 'ACTIVE')),
+          );
+      }
+
+      const [sub] = await tx
+        .insert(subscriptions)
+        .values({
+          ownerType,
+          ownerUserId: ownerType === 'USER' ? dbUser.id : null,
+          ownerOrgId: ownerType === 'ORGANIZATION' ? organizationId! : null,
+          planId: selectedPlan.id,
+          status: 'ACTIVE',
+          creditBalance: initialCredits,
+          currentPeriodEnd: periodEnd,
+        })
+        .returning();
+
+      const entitlementRows = Object.entries(selectedPlan.entitlementsJson || {}).map(
+        ([featureKey, val]) => ({
+          subscriptionId: sub.id,
+          featureKey,
+          isEnabled: typeof val === 'boolean' ? val : true,
+          numericLimit: typeof val === 'number' ? val : null,
+        }),
+      );
+
+      if (entitlementRows.length > 0) {
+        await tx.insert(entitlements).values(entitlementRows);
+      }
+
+      return sub;
+    });
+
+    await recordAuditEvent({
+      organizationId: ownerType === 'ORGANIZATION' ? organizationId : null,
+      actorUserId: dbUser.id,
+      action: 'SUBSCRIPTION_ACTIVATED',
+      entityType: 'subscriptions',
+      entityId: String(createdSub.id),
+      details: { planCode: selectedPlan.code, ownerType },
+    });
+
+    res.status(201).json({ subscription: createdSub, plan: selectedPlan });
+  } catch (error) {
+    console.error('Error in POST /api/workspace/subscriptions/activate:', error);
+    res.status(500).json({ error: 'No se pudo activar el plan seleccionado.' });
+  }
+});
+
+// PUT /api/workspace/onboarding/:requirementId
+workspaceRouter.put('/onboarding/:requirementId', async (req: AuthRequest, res) => {
+  try {
+    const requirementId = Number(req.params['requirementId']);
+    if (!Number.isInteger(requirementId) || requirementId <= 0) {
+      res.status(400).json({ error: 'Identificador de requisito inválido.' });
+      return;
+    }
+
+    const parsed = upsertOnboardingDocSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Datos de documento de onboarding inválidos.',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const dbUser = await getOrCreateUser(req.user!.uid, req.user!.email, req.user!.name);
+    const input = parsed.data;
+
+    const [requirement] = await db
+      .select()
+      .from(onboardingRequirements)
+      .where(eq(onboardingRequirements.id, requirementId))
+      .limit(1);
+
+    if (!requirement) {
+      res.status(404).json({ error: 'Requisito de onboarding no encontrado.' });
+      return;
+    }
+
+    if (input.ownerType === 'ORGANIZATION') {
+      if (!input.organizationId) {
+        res
+          .status(400)
+          .json({ error: 'Se requiere una organización activa para registrar este documento.' });
+        return;
+      }
+      const access = await assertUserCanAccessOrg(dbUser.id, input.organizationId);
+      if (!access.allowed) {
+        res.status(403).json({ error: 'No tienes acceso a esta organización.' });
+        return;
+      }
+    }
+
+    if (
+      input.status === 'NOT_APPLICABLE' &&
+      requirement.severity === 'REQUIRED_BLOCKING' &&
+      requirement.code !== 'ENT_GEN_RESOLUCION_CPCS'
+    ) {
+      res.status(400).json({
+        error:
+          'Este documento es obligatorio/bloqueante para operar y no puede marcarse como No aplica.',
+      });
+      return;
+    }
+
+    let storageKey: string | null = null;
+    let sha256Hash: string | null = null;
+    if (input.fileBase64 && input.fileName) {
+      const safeFileName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+      const ownerPrefix =
+        input.ownerType === 'ORGANIZATION' ? `org_${input.organizationId}` : `user_${dbUser.id}`;
+      const buffer = Buffer.from(input.fileBase64, 'base64');
+      const stored = await storageAdapter.putObject(
+        `onboarding/${ownerPrefix}/${requirement.code}_${Date.now()}_${safeFileName}`,
+        buffer,
+      );
+      storageKey = stored.storageKey;
+      sha256Hash = stored.sha256Hash;
+    }
+
+    const existingCondition =
+      input.ownerType === 'ORGANIZATION'
+        ? and(
+            eq(onboardingDocuments.ownerType, 'ORGANIZATION'),
+            eq(onboardingDocuments.ownerOrgId, input.organizationId!),
+            eq(onboardingDocuments.requirementId, requirementId),
+          )
+        : and(
+            eq(onboardingDocuments.ownerType, 'USER'),
+            eq(onboardingDocuments.ownerUserId, dbUser.id),
+            eq(onboardingDocuments.requirementId, requirementId),
+          );
+
+    const issuedAtDate = input.issuedAt ? new Date(input.issuedAt) : null;
+    const expiresAtDate = input.expiresAt ? new Date(input.expiresAt) : null;
+
+    const savedDoc = await db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(onboardingDocuments)
+        .where(existingCondition)
+        .limit(1);
+
+      let docRow;
+      if (existing) {
+        const [updated] = await tx
+          .update(onboardingDocuments)
+          .set({
+            status: input.status,
+            fileName: input.fileName ?? existing.fileName,
+            storageKey: storageKey ?? existing.storageKey,
+            sha256Hash: sha256Hash ?? existing.sha256Hash,
+            issuedAt: issuedAtDate,
+            expiresAt: expiresAtDate,
+            metadataJson: input.metadataJson ?? existing.metadataJson,
+            updatedAt: new Date(),
+          })
+          .where(eq(onboardingDocuments.id, existing.id))
+          .returning();
+        docRow = updated;
+      } else {
+        const [inserted] = await tx
+          .insert(onboardingDocuments)
+          .values({
+            ownerType: input.ownerType,
+            ownerUserId: input.ownerType === 'USER' ? dbUser.id : null,
+            ownerOrgId: input.ownerType === 'ORGANIZATION' ? input.organizationId! : null,
+            requirementId,
+            status: input.status,
+            fileName: input.fileName ?? null,
+            storageKey,
+            sha256Hash,
+            issuedAt: issuedAtDate,
+            expiresAt: expiresAtDate,
+            metadataJson: input.metadataJson ?? {},
+          })
+          .returning();
+        docRow = inserted;
+      }
+
+      if (
+        requirement.code === 'ENT_GEN_RESOLUCION_CPCS' &&
+        input.ownerType === 'ORGANIZATION' &&
+        input.organizationId
+      ) {
+        const meta = input.metadataJson ?? {};
+        const allowedCpcs = Array.isArray(meta['genAllowedCpcs'])
+          ? meta['genAllowedCpcs'].filter(
+              (c): c is string => typeof c === 'string' && /^\d{5,9}$/.test(c),
+            )
+          : [];
+        const resolution =
+          typeof meta['genSercopResolution'] === 'string' ? meta['genSercopResolution'] : null;
+        const publishedAt =
+          typeof meta['genReglamentoPublishedAt'] === 'string' && meta['genReglamentoPublishedAt']
+            ? new Date(meta['genReglamentoPublishedAt'])
+            : null;
+
+        await tx
+          .update(organizations)
+          .set({
+            genEnabled: input.status === 'VALID' && allowedCpcs.length > 0 && Boolean(resolution),
+            genSercopResolution: resolution,
+            genReglamentoPublishedAt: publishedAt,
+            genAllowedCpcs: allowedCpcs,
+            updatedAt: new Date(),
+          })
+          .where(eq(organizations.id, input.organizationId));
+      }
+
+      return docRow;
+    });
+
+    await recordAuditEvent({
+      organizationId: input.ownerType === 'ORGANIZATION' ? input.organizationId : null,
+      actorUserId: dbUser.id,
+      action: 'ONBOARDING_DOCUMENT_UPSERTED',
+      entityType: 'onboarding_documents',
+      entityId: String(savedDoc.id),
+      details: {
+        requirementCode: requirement.code,
+        status: savedDoc.status,
+        hasFile: Boolean(savedDoc.storageKey),
+      },
+    });
+
+    res.json({ document: savedDoc });
+  } catch (error) {
+    console.error('Error in PUT /api/workspace/onboarding/:requirementId:', error);
+    res.status(500).json({ error: 'No se pudo guardar el documento de onboarding.' });
+  }
+});

@@ -28,6 +28,7 @@ import {
   type ProcessDetailResponse,
   type ProcessListItem,
 } from '../types/processes.ts';
+import { RoleGovernancePanel } from './RoleGovernancePanel.tsx';
 
 interface ProcessesPanelProps {
   data: WorkspaceBootstrap;
@@ -35,7 +36,7 @@ interface ProcessesPanelProps {
   onClearInitialProcess?: () => void;
 }
 
-type DetailTab = 'workflow' | 'sod' | 'returns' | 'documents';
+type DetailTab = 'workflow' | 'sod' | 'governance' | 'returns' | 'documents';
 
 interface SodConflictResponse {
   error: string;
@@ -625,6 +626,11 @@ export function ProcessesPanel({
             [
               { id: 'workflow', label: 'Flujo y Doble Reloj', count: detail.tasks.length },
               { id: 'sod', label: 'Segregación SoD (NCI 401-01)', count: detail.participants.length },
+              {
+                id: 'governance',
+                label: 'Grafo de Roles y No Injerencia',
+                count: detail.participants.length,
+              },
               {
                 id: 'returns',
                 label: 'Devoluciones y Supremacía',
@@ -1329,6 +1335,17 @@ export function ProcessesPanel({
               </table>
             </div>
           </section>
+        )}
+
+        {/* TAB 5: GRAFO BIDIRECCIONAL DE ROLES, NO INJERENCIA (SHA-256) Y SUBROGACIÓN */}
+        {detailTab === 'governance' && (
+          <RoleGovernancePanel
+            processId={p.id}
+            onChanged={async () => {
+              await loadDetail(p.id);
+              await loadList();
+            }}
+          />
         )}
       </div>
     );

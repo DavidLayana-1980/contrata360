@@ -209,3 +209,23 @@ export const ENTITY_AREAS: Array<{ code: string; label: string }> = [
   { code: 'PLANIFICACION_PAC', label: 'Planificación / PAC' },
   { code: 'COMPRAS_PUBLICAS', label: 'Compras Públicas' },
   { code: 'FINANCIERO_PRESUPUESTO', label: 'Financiero / Presupuesto' },
+  { code: 'JURIDICO', label: 'Jurídico / Procuraduría' },
+  { code: 'COMISION_TECNICA', label: 'Comisión Técnica' },
+  { code: 'MAXIMA_AUTORIDAD', label: 'Máxima Autoridad / Delegado' },
+  { code: 'ADMINISTRADOR_CONTRATO', label: 'Administrador de Contrato' },
+  { code: 'FISCALIZADOR', label: 'Fiscalizador de Obra' },
+  { code: 'TECNICO_RECEPCION', label: 'Técnico No Interviniente (Recepción)' },
+  { code: 'GUARDALMACEN_BODEGA', label: 'Guardalmacén / Bodega' },
+  { code: 'CONTABILIDAD_TESORERIA', label: 'Contabilidad / Tesorería' },
+  { code: 'AUDITORIA_INTERNA', label: 'Auditoría Interna' },
+];
+
+export const DOC_TYPES: Array<{ code: string; label: string }> = [
+  { code: 'INFORME_NECESIDAD', label: 'Informe de Necesidad' },
+  { code: 'TDR_ESPECIFICACIONES', label: 'TDR / Especificaciones Técnicas' },
+  { code: 'ESTUDIO_MERCADO', label: 'Estudio de Mercado' },
+  { code: 'PLIEGOS_INSTITUCIONALES', label: 'Pliegos / Condiciones Particulares' },
+  { code: 'RESOLUCION_INICIO', label: 'Resolución de Inicio' },
+  { code: 'CONTRATO', label: 'Minuta / Contrato' },
+  { code: 'ACTA_RECEPCION', label: 'Acta de Entrega-Recepción' },
+];

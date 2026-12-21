@@ -1319,5 +1319,176 @@ authRouter.patch(
         .where(eq(organizationMemberships.id, membershipId))
         .returning();
 
+ await recordAuditEvent({
+        organizationId: orgId,
+        actorUserId: dbUser.id,
+        action: 'ENTITY_MEMBER_ROLE_UPDATED',
+        entityType: 'organization_membership',
+        entityId: String(membershipId),
+        details: parsed.data,
+      });
+
+      res.json({ membership: updated });
+    } catch (error: unknown) {
+      console.error('Error en PATCH /api/auth/entity-roles/:orgId/members/:membershipId:', error);
+      res.status(500).json({ error: 'No se pudo actualizar el rol del funcionario.' });
+    }
+  },
+);
+
+const createProcessGrantSchema = z.object({
+  processId: z.number().int().positive(),
+  areaCode: z.enum(areaCodeEnum.enumValues),
+  processRole: z.string().trim().min(3, 'Indica el rol dentro del expediente.').max(140),
+  invitedEmail: z
+    .string()
+    .trim()
+    .email('Correo restringido inválido.')
+    .optional()
+    .or(z.literal('')),
+  expiresInDays: z.number().int().min(1).max(180).default(15),
+});
+
+authRouter.post(
+  '/entity-roles/:orgId/process-grants',
+  requireAuth,
+  requireEntityPortalEnabled,
+  async (req: AuthRequest, res) => {
+    try {
+      const orgId = parsePositiveInt(req.params['orgId']);
+      if (!orgId) {
+        res.status(400).json({ error: 'ID de entidad inválido.' });
+        return;
+      }
+
+      const identity = req.user!;
+      const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+      const access = await assertUserCanAccessOrg(dbUser.id, orgId);
+      if (!access.allowed || !access.isOrgAdmin) {
+        res.status(403).json({
+          error: 'Solo un Administrador de la Entidad puede emitir códigos de acceso por proceso.',
+        });
+        return;
+      }
+
+      const parsed = createProcessGrantSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Datos inválidos para generar el código.',
+        });
+        return;
+      }
+
+      const [proc] = await db
+        .select()
+        .from(processes)
+        .where(and(eq(processes.id, parsed.data.processId), eq(processes.organizationId, orgId)))
+        .limit(1);
+
+      if (!proc) {
+        res.status(404).json({ error: 'Expediente no encontrado en esta entidad.' });
+        return;
+      }
+
+      const accessCode = generateAccessCode();
+      const expiresAt = new Date(Date.now() + parsed.data.expiresInDays * 24 * 60 * 60 * 1000);
+
+      const [created] = await db
+        .insert(processAccessGrants)
+        .values({
+          processId: proc.id,
+          organizationId: orgId,
+          accessCode,
+          areaCode: parsed.data.areaCode,
+          processRole: parsed.data.processRole,
+          invitedEmail: parsed.data.invitedEmail ? parsed.data.invitedEmail.toLowerCase() : null,
+          createdByUserId: dbUser.id,
+          expiresAt,
+          isActive: true,
+        })
+        .returning();
+
       await recordAuditEvent({
-        organizationId:
+        organizationId: orgId,
+        processId: proc.id,
+        actorUserId: dbUser.id,
+        actorAreaCode: parsed.data.areaCode,
+        action: 'PROCESS_ACCESS_GRANT_CREATED',
+        entityType: 'process_access_grant',
+        entityId: String(created.id),
+        details: {
+          accessCode: created.accessCode,
+          areaCode: created.areaCode,
+          processRole: created.processRole,
+          invitedEmail: created.invitedEmail,
+          expiresAt: expiresAt.toISOString(),
+        },
+      });
+
+      res.status(201).json({ grant: created });
+    } catch (error: unknown) {
+      console.error('Error en POST /api/auth/entity-roles/:orgId/process-grants:', error);
+      res.status(500).json({ error: 'No se pudo emitir el código de acceso por proceso.' });
+    }
+  },
+);
+
+authRouter.patch(
+  '/entity-roles/:orgId/process-grants/:grantId/revoke',
+  requireAuth,
+  requireEntityPortalEnabled,
+  async (req: AuthRequest, res) => {
+    try {
+      const orgId = parsePositiveInt(req.params['orgId']);
+      const grantId = parsePositiveInt(req.params['grantId']);
+      if (!orgId || !grantId) {
+        res.status(400).json({ error: 'Identificadores inválidos.' });
+        return;
+      }
+
+      const identity = req.user!;
+      const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+      const access = await assertUserCanAccessOrg(dbUser.id, orgId);
+      if (!access.allowed || !access.isOrgAdmin) {
+        res.status(403).json({
+          error: 'Solo un Administrador de la Entidad puede revocar códigos de proceso.',
+        });
+        return;
+      }
+
+      const [updated] = await db
+        .update(processAccessGrants)
+        .set({ isActive: false })
+        .where(
+          and(
+            eq(processAccessGrants.id, grantId),
+            eq(processAccessGrants.organizationId, orgId),
+          ),
+        )
+        .returning();
+
+      if (!updated) {
+        res.status(404).json({ error: 'Código de proceso no encontrado.' });
+        return;
+      }
+
+      await recordAuditEvent({
+        organizationId: orgId,
+        processId: updated.processId,
+        actorUserId: dbUser.id,
+        action: 'PROCESS_ACCESS_GRANT_REVOKED',
+        entityType: 'process_access_grant',
+        entityId: String(grantId),
+        details: { accessCode: updated.accessCode },
+      });
+
+      res.json({ grant: updated });
+    } catch (error: unknown) {
+      console.error(
+        'Error en PATCH /api/auth/entity-roles/:orgId/process-grants/:grantId/revoke:',
+        error,
+      );
+      res.status(500).json({ error: 'No se pudo revocar el código.' });
+    }
+  },
+);
