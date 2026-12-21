@@ -9,6 +9,7 @@ import {
   Download,
   FileText,
   FolderPlus,
+  KeyRound,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -27,6 +28,8 @@ import {
 
 interface ProcessesPanelProps {
   data: WorkspaceBootstrap;
+  initialProcessId?: number | null;
+  onClearInitialProcess?: () => void;
 }
 
 type DetailTab = 'workflow' | 'sod' | 'returns' | 'documents';
@@ -88,14 +91,22 @@ function renderClockStatus(status: ProcessListItem['dualClock']['overallStatus']
   );
 }
 
-export function ProcessesPanel({ data }: ProcessesPanelProps) {
+export function ProcessesPanel({
+  data,
+  initialProcessId,
+  onClearInitialProcess,
+}: ProcessesPanelProps) {
   const activeOrgId = data.activeContext.activeOrgId;
 
   const [list, setList] = useState<ProcessListItem[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [showCreateForm, setShowCreateForm] = useState(false);
 
-  const [selectedProcessId, setSelectedProcessId] = useState<number | null>(null);
+  const [selectedProcessId, setSelectedProcessId] = useState<number | null>(
+    initialProcessId ?? null,
+  );
+  const [redeemCodeInput, setRedeemCodeInput] = useState('');
+  const [redeemingCode, setRedeemingCode] = useState(false);
   const [detail, setDetail] = useState<ProcessDetailResponse | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('workflow');
@@ -106,6 +117,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
 
+  // Formulario nuevo expediente
   const [newTitle, setNewTitle] = useState('');
   const [newObject, setNewObject] = useState('');
   const [newProcedure, setNewProcedure] = useState('SUBASTA_INVERSA');
@@ -116,6 +128,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
   const [newIsGen, setNewIsGen] = useState(false);
   const [creating, setCreating] = useState(false);
 
+  // Formulario SoD (participantes)
   const [assignMode, setAssignMode] = useState<'existing' | 'new'>('existing');
   const [selectedUserId, setSelectedUserId] = useState<string>('');
   const [newMemberName, setNewMemberName] = useState('');
@@ -127,6 +140,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
   const [sodJustification, setSodJustification] = useState('');
   const [assigning, setAssigning] = useState(false);
 
+  // Formulario Devolución (Supremacía Normativa)
   const [retCategory, setRetCategory] = useState<'LEGAL' | 'INTERNAL_POLICY' | 'TECHNICAL_NUMERIC'>(
     'INTERNAL_POLICY',
   );
@@ -140,6 +154,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
   const [retExtraHours, setRetExtraHours] = useState('8');
   const [submittingReturn, setSubmittingReturn] = useState(false);
 
+  // Generación .docx
   const [generatingDoc, setGeneratingDoc] = useState(false);
 
   const loadList = useCallback(async () => {
@@ -198,16 +213,50 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
   );
 
   useEffect(() => {
-    setSelectedProcessId(null);
+    setSelectedProcessId(initialProcessId ?? null);
     setDetail(null);
     void loadList();
-  }, [loadList]);
+  }, [loadList, initialProcessId]);
 
   useEffect(() => {
     if (selectedProcessId) {
       void loadDetail(selectedProcessId);
     }
   }, [selectedProcessId, loadDetail]);
+
+  const handleRedeemProcessCode = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!redeemCodeInput.trim()) return;
+    setRedeemingCode(true);
+    setBannerError(null);
+    setBannerSuccess(null);
+    try {
+      const res = await authFetch('/api/auth/redeem-process-code', {
+        method: 'POST',
+        body: JSON.stringify({ accessCode: redeemCodeInput.trim() }),
+      });
+      const payload = (await res.json()) as {
+        processId?: number;
+        processCode?: string;
+        areaLabel?: string;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo canjear el código de proceso.');
+
+      setBannerSuccess(
+        `Delegación confirmada para ${payload.processCode} (${payload.areaLabel}). Abriendo expediente…`,
+      );
+      setRedeemCodeInput('');
+      await loadList();
+      if (payload.processId) {
+        setSelectedProcessId(payload.processId);
+      }
+    } catch (err: unknown) {
+      setBannerError(err instanceof Error ? err.message : 'Error al canjear código.');
+    } finally {
+      setRedeemingCode(false);
+    }
+  };
 
   const handleCreateProcess = async (e: FormEvent) => {
     e.preventDefault();
@@ -405,7 +454,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
       const payload = (await res.json()) as { document?: { fileName: string }; error?: string };
       if (!res.ok) throw new Error(payload.error || 'No se pudo generar el documento .docx.');
       setBannerSuccess(
-        `Documento ${payload.document?.fileName} generado automáticamente con variables del expediente y sellado con hash SHA-256.`,
+        `Documento ${payload.document?.fileName} generado automáticamente con los datos del expediente y sellado con huella de integridad.`,
       );
       await loadDetail(detail.process.id);
     } catch (err: unknown) {
@@ -439,6 +488,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
     }
   };
 
+  // Totales superiores
   const totalExtraPolicyHours = list.reduce((acc, p) => acc + p.internalPolicyExtraHours, 0);
   const breachedCount = list.filter(
     (p) =>
@@ -447,6 +497,9 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
   ).length;
   const retention04Count = list.filter((p) => p.requiresSercop04Retention).length;
 
+  // ============================================================================
+  // VISTA DETALLE DE EXPEDIENTE ABIERTO
+  // ============================================================================
   if (selectedProcessId && detail) {
     const p = detail.process;
     const isStrict = detail.organization.entitySizeMode === 'STRICT_CORPORATE';
@@ -461,6 +514,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
                 setSelectedProcessId(null);
                 setDetail(null);
                 setSodConflict(null);
+                onClearInitialProcess?.();
               }}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
             >
@@ -495,6 +549,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
           </div>
         )}
 
+        {/* Navegación por pestañas del expediente */}
         <div className="flex flex-wrap gap-6 border-b border-slate-200">
           {(
             [
@@ -528,6 +583,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
           <p className="text-xs text-slate-500">Actualizando información del expediente…</p>
         )}
 
+        {/* TAB 1: FLUJO MULTI-ÁREA Y DOBLE RELOJ */}
         {detailTab === 'workflow' && (
           <section className="space-y-4">
             <div className="grid gap-4 border-b border-slate-200 pb-4 sm:grid-cols-3">
@@ -662,6 +718,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
           </section>
         )}
 
+        {/* TAB 2: SEGREGACIÓN DE FUNCIONES (SoD) */}
         {detailTab === 'sod' && (
           <section className="grid gap-6 lg:grid-cols-12">
             <div className="space-y-4 lg:col-span-7">
@@ -876,6 +933,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
           </section>
         )}
 
+        {/* TAB 3: DEVOLUCIONES CON SUPREMACÍA NORMATIVA */}
         {detailTab === 'returns' && (
           <section className="grid gap-6 lg:grid-cols-12">
             <div className="space-y-4 lg:col-span-7">
@@ -1107,6 +1165,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
           </section>
         )}
 
+        {/* TAB 4: DOCUMENTOS (.docx) GENERADOS */}
         {detailTab === 'documents' && (
           <section className="space-y-5">
             <div className="rounded-lg border border-slate-200 bg-white p-5">
@@ -1114,10 +1173,9 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
                 Generar documento Word (.docx) lleno desde el expediente
               </h3>
               <p className="mt-1 text-xs text-slate-500">
-                El sistema reemplaza automáticamente todas las variables{' '}
+                Contrata 360 completa automáticamente todos los campos{' '}
                 <code className="font-mono">{'{{variable}}'}</code> preservando tu membrete
-                institucional y bloquea cualquier plantilla marcada como FAIL por el Antivirus
-                Normativo.
+                institucional y bloquea cualquier plantilla observada por el Antivirus Normativo.
               </p>
 
               <div className="mt-4 flex flex-wrap items-end gap-3">
@@ -1155,7 +1213,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
                   <tr>
                     <th className="px-4 py-3">Archivo</th>
                     <th className="px-4 py-3">Tipo y Fase</th>
-                    <th className="px-4 py-3">Huella SHA-256</th>
+                    <th className="px-4 py-3">Sello de integridad</th>
                     <th className="px-4 py-3">Fecha</th>
                     <th className="px-4 py-3 text-right">Descarga</th>
                   </tr>
@@ -1206,6 +1264,9 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
     );
   }
 
+  // ============================================================================
+  // VISTA LISTADO DE EXPEDIENTES MULTI-ÁREA
+  // ============================================================================
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -1228,6 +1289,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
         </button>
       </div>
 
+      {/* KPIs en franja limpia */}
       <div className="grid gap-4 border-y border-slate-200 py-4 sm:grid-cols-4">
         <div>
           <p className="text-xs font-medium text-slate-500">Expedientes activos</p>
@@ -1268,6 +1330,41 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
           {bannerSuccess}
         </div>
+      )}
+
+      {/* Canje rápido de Código de Proceso para Funcionarios por Proceso */}
+      {data.activeContext.mode === 'INDIVIDUAL_SERVANT' && (
+        <form
+          onSubmit={(e) => void handleRedeemProcessCode(e)}
+          className="flex flex-wrap items-end justify-between gap-4 rounded-lg border border-slate-200 bg-white p-4"
+        >
+          <div className="min-w-[240px] flex-1">
+            <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+              <KeyRound className="h-3.5 w-3.5 text-slate-600" />
+              Vincular expediente con código de acceso por proceso
+            </label>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Si tu entidad te delegó un expediente puntual, ingresa el código{' '}
+              <span className="font-mono">PRC-XXXX-YYYY</span> para trabajar únicamente en ese proceso.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={redeemCodeInput}
+              onChange={(e) => setRedeemCodeInput(e.target.value.toUpperCase())}
+              placeholder="PRC-XXXX-YYYY"
+              className="w-44 rounded-md border border-slate-300 px-3 py-2 font-mono text-xs uppercase tracking-wide"
+            />
+            <button
+              type="submit"
+              disabled={redeemingCode || !redeemCodeInput.trim()}
+              className="rounded-md bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+            >
+              {redeemingCode ? 'Validando…' : 'Abrir expediente'}
+            </button>
+          </div>
+        </form>
       )}
 
       {showCreateForm && (
@@ -1406,6 +1503,7 @@ export function ProcessesPanel({ data }: ProcessesPanelProps) {
         </form>
       )}
 
+      {/* Tabla de expedientes */}
       <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
         <table className="w-full text-left text-sm">
           <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">

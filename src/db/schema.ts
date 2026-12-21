@@ -153,8 +153,9 @@ export const users = pgTable(
   'users',
   {
     id: serial('id').primaryKey(),
-    uid: text('uid').notNull().unique(),
+    uid: text('uid').notNull().unique(), // Identificador externo (Firebase UID / local:<uuid> / OIDC sub)
     email: text('email').notNull(),
+    passwordHash: text('password_hash'), // Hash scrypt para autenticación local sin depender de Firebase
     fullName: text('full_name').notNull().default(''),
     sercopCertNumber: text('sercop_cert_number'),
     sercopCertExpiresAt: timestamp('sercop_cert_expires_at'),
@@ -173,10 +174,12 @@ export const organizations = pgTable(
     name: text('name').notNull(),
     ruc: text('ruc').notNull(),
     entitySizeMode: entitySizeModeEnum('entity_size_mode').notNull().default('STRICT_CORPORATE'),
+    // Gobierno de Giro Específico de Negocio (GEN) — Empresas Públicas
     genEnabled: boolean('gen_enabled').notNull().default(false),
     genSercopResolution: text('gen_sercop_resolution'),
     genReglamentoPublishedAt: timestamp('gen_reglamento_published_at'),
     genAllowedCpcs: jsonb('gen_allowed_cpcs').$type<string[]>().notNull().default([]),
+    // SLAs internos por área (en horas hábiles) y feriados cantonales/nacionales
     internalSlaConfig: jsonb('internal_sla_config')
       .$type<Record<string, number>>()
       .notNull()
@@ -256,7 +259,7 @@ export const plans = pgTable('plans', {
   name: text('name').notNull(),
   description: text('description').notNull().default(''),
   audience: planAudienceEnum('audience').notNull(),
-  billingCycle: text('billing_cycle').notNull().default('MONTHLY'),
+  billingCycle: text('billing_cycle').notNull().default('MONTHLY'), // MONTHLY | ANNUAL | CREDITS
   priceUsd: numeric('price_usd', { precision: 10, scale: 2 }).notNull().default('0.00'),
   entitlementsJson: jsonb('entitlements_json')
     .$type<Record<string, boolean | number>>()
@@ -347,7 +350,7 @@ export const cpcCatalog = pgTable(
   'cpc_catalog',
   {
     id: serial('id').primaryKey(),
-    code: text('code').notNull().unique(),
+    code: text('code').notNull().unique(), // CPC Nivel 9
     parentCode5: text('parent_code_5').notNull(),
     description: text('description').notNull(),
     isCatalogoElectronico: boolean('is_catalogo_electronico').notNull().default(false),
@@ -368,7 +371,7 @@ export const onboardingRequirements = pgTable('onboarding_requirements', {
   id: serial('id').primaryKey(),
   code: text('code').notNull().unique(),
   targetMode: userOperatingModeEnum('target_mode').notNull(),
-  roleScope: areaCodeEnum('role_scope'),
+  roleScope: areaCodeEnum('role_scope'), // Null si aplica a toda la organización/modalidad
   title: text('title').notNull(),
   description: text('description').notNull(),
   severity: requirementSeverityEnum('severity').notNull(),
@@ -413,7 +416,7 @@ export const processes = pgTable(
     organizationId: integer('organization_id').references(() => organizations.id, {
       onDelete: 'cascade',
     }),
-    ownerUserId: integer('owner_user_id').references(() => users.id),
+    ownerUserId: integer('owner_user_id').references(() => users.id), // Modo Individual "Mi Puesto"
     code: text('code').notNull().unique(),
     soceCode: text('soce_code'),
     title: text('title').notNull(),
@@ -438,7 +441,7 @@ export const processes = pgTable(
       .default('0.00'),
     contractSignedAt: timestamp('contract_signed_at'),
     requiresSercop04Retention: boolean('requires_sercop_04_retention').notNull().default(false),
-    status: text('status').notNull().default('ACTIVE'),
+    status: text('status').notNull().default('ACTIVE'), // ACTIVE | COMPLETED | CANCELLED | DESIERTO
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -460,7 +463,7 @@ export const processParticipants = pgTable(
       .notNull(),
     areaCode: areaCodeEnum('area_code').notNull(),
     processRole: text('process_role').notNull(),
-    hasVote: boolean('has_vote').notNull().default(true),
+    hasVote: boolean('has_vote').notNull().default(true), // False para voz sin voto (Financiero/Jurídico >= $500k)
     sodExceptionApproved: boolean('sod_exception_approved').notNull().default(false),
     sodExceptionJustification: text('sod_exception_justification'),
     excuseObjectionReason: text('excuse_objection_reason'),
@@ -468,6 +471,35 @@ export const processParticipants = pgTable(
   },
   (table) => [
     uniqueIndex('uq_process_participant_role').on(table.processId, table.userId, table.areaCode),
+  ],
+);
+
+export const processAccessGrants = pgTable(
+  'process_access_grants',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    accessCode: text('access_code').notNull().unique(), // Código de delegación (ej. PRC-4F8A-9C12)
+    areaCode: areaCodeEnum('area_code').notNull(),
+    processRole: text('process_role').notNull(),
+    invitedEmail: text('invited_email'), // Opcional: restringe el canje a un correo específico
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    redeemedByUserId: integer('redeemed_by_user_id').references(() => users.id),
+    redeemedAt: timestamp('redeemed_at'),
+    expiresAt: timestamp('expires_at'),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_process_grants_org').on(table.organizationId),
+    index('idx_process_grants_process').on(table.processId),
   ],
 );
 
@@ -481,7 +513,7 @@ export const processTasks = pgTable(
     phase: processPhaseEnum('phase').notNull(),
     areaCode: areaCodeEnum('area_code').notNull(),
     title: text('title').notNull(),
-    parallelGroup: text('parallel_group'),
+    parallelGroup: text('parallel_group'), // Agrupa carriles en paralelo antes de una compuerta (Gate)
     sequenceOrder: integer('sequence_order').notNull().default(1),
     status: taskStatusEnum('status').notNull().default('PENDING'),
     assignedUserId: integer('assigned_user_id').references(() => users.id),
@@ -508,6 +540,7 @@ export const processReturns = pgTable(
     returnedByUserId: integer('returned_by_user_id')
       .references(() => users.id)
       .notNull(),
+    // Supremacía normativa: INTERNAL_POLICY nunca puede disfrazarse de LEGAL
     category: returnCategoryEnum('category').notNull(),
     normativeRuleId: integer('normative_rule_id').references(() => normativeRules.id),
     observedField: text('observed_field').notNull(),
@@ -532,8 +565,8 @@ export const documentTemplates = pgTable(
     id: serial('id').primaryKey(),
     organizationId: integer('organization_id').references(() => organizations.id, {
       onDelete: 'cascade',
-    }),
-    docType: text('doc_type').notNull(),
+    }), // Null = plantilla base oficial del sistema
+    docType: text('doc_type').notNull(), // INFORME_NECESIDAD | TDR | ESTUDIO_MERCADO | ACTA_RECEPCION | etc.
     name: text('name').notNull(),
     isoCode: text('iso_code'),
     isOfficialSercopInalterable: boolean('is_official_sercop_inalterable').notNull().default(false),
@@ -584,7 +617,7 @@ export const supplierVaultItems = pgTable(
     supplierOrgId: integer('supplier_org_id')
       .references(() => organizations.id, { onDelete: 'cascade' })
       .notNull(),
-    category: text('category').notNull(),
+    category: text('category').notNull(), // RUP | RUC | SRI | IESS | PERFIL_INTEGRIDAD | EXPERIENCIA | NOMBRAMIENTO | TECNICO
     title: text('title').notNull(),
     fileName: text('file_name'),
     storageKey: text('storage_key'),
@@ -648,7 +681,7 @@ export const knowledgeBankEntries = pgTable(
     id: serial('id').primaryKey(),
     organizationId: integer('organization_id').references(() => organizations.id, {
       onDelete: 'cascade',
-    }),
+    }), // Null = plantilla comunitaria curada y anonimizada
     visibility: documentVisibilityEnum('visibility').notNull().default('PRIVATE_ORG'),
     cpcCode: text('cpc_code').notNull(),
     procedureType: procedureTypeEnum('procedure_type').notNull(),

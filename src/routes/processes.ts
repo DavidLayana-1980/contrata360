@@ -188,12 +188,46 @@ async function resolveAndAuthorizeProcess(processId: number, dbUserId: number) {
 
   if (proc.organizationId) {
     const access = await assertUserCanAccessOrg(dbUserId, proc.organizationId);
-    return { proc, allowed: access.allowed, isOrgAdmin: access.isOrgAdmin };
+    if (access.allowed) {
+      return { proc, allowed: true, isOrgAdmin: access.isOrgAdmin };
+    }
+    // Acceso acotado exclusivamente al expediente asignado vía participación/código
+    const [participant] = await db
+      .select({ id: processParticipants.id })
+      .from(processParticipants)
+      .where(
+        and(
+          eq(processParticipants.processId, processId),
+          eq(processParticipants.userId, dbUserId),
+        ),
+      )
+      .limit(1);
+    return { proc, allowed: Boolean(participant), isOrgAdmin: false };
   }
 
   const isOwner = proc.ownerUserId === dbUserId;
-  return { proc, allowed: isOwner, isOrgAdmin: isOwner };
+  if (isOwner) {
+    return { proc, allowed: true, isOrgAdmin: true };
+  }
+
+  const [participant] = await db
+    .select({ id: processParticipants.id })
+    .from(processParticipants)
+    .where(
+      and(
+        eq(processParticipants.processId, processId),
+        eq(processParticipants.userId, dbUserId),
+      ),
+    )
+    .limit(1);
+
+  return { proc, allowed: Boolean(participant), isOrgAdmin: false };
 }
+
+// ============================================================================
+// PLANTILLAS INSTITUCIONALES (.docx) Y ANTIVIRUS NORMATIVO 2025/2026
+// (Declaradas antes de /:id para evitar colisiones de ruta)
+// ============================================================================
 
 processesRouter.get('/templates', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -383,6 +417,10 @@ processesRouter.post('/templates', requireAuth, async (req: AuthRequest, res) =>
   }
 });
 
+// ============================================================================
+// EXPEDIENTES MULTI-ÁREA: LISTAR Y CREAR
+// ============================================================================
+
 processesRouter.get('/', requireAuth, async (req: AuthRequest, res) => {
   try {
     await ensureCatalogSeeded();
@@ -400,9 +438,21 @@ processesRouter.get('/', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
-    const scopeCondition = activeOrgId
-      ? eq(processes.organizationId, activeOrgId)
-      : eq(processes.ownerUserId, dbUser.id);
+    let scopeCondition;
+    if (activeOrgId) {
+      scopeCondition = eq(processes.organizationId, activeOrgId);
+    } else {
+      const delegatedRows = await db
+        .select({ processId: processParticipants.processId })
+        .from(processParticipants)
+        .where(eq(processParticipants.userId, dbUser.id));
+
+      const delegatedIds = delegatedRows.map((r) => r.processId);
+      scopeCondition =
+        delegatedIds.length > 0
+          ? or(eq(processes.ownerUserId, dbUser.id), inArray(processes.id, delegatedIds))
+          : eq(processes.ownerUserId, dbUser.id);
+    }
 
     const rows = await db
       .select()
@@ -535,6 +585,7 @@ processesRouter.post('/', requireAuth, async (req: AuthRequest, res) => {
       orgRecord = org ?? null;
     }
 
+    // Validación dura de GEN si intenta abrir proceso bajo Giro Específico de Negocio
     if (input.isGenProcess || input.procedureType === 'GIRO_ESPECIFICO_NEGOCIO') {
       const genCheck = await evaluateGenEligibility(input.organizationId ?? null, input.cpcCode);
       if (!genCheck.allowed) {
@@ -607,6 +658,7 @@ processesRouter.post('/', requireAuth, async (req: AuthRequest, res) => {
       );
     }
 
+    // Registra al creador como responsable inicial de Área Requirente
     await db
       .insert(processParticipants)
       .values({
@@ -642,6 +694,10 @@ processesRouter.post('/', requireAuth, async (req: AuthRequest, res) => {
     res.status(500).json({ error: 'No se pudo crear el expediente multi-área.' });
   }
 });
+
+// ============================================================================
+// DETALLE COMPLETO DEL EXPEDIENTE
+// ============================================================================
 
 processesRouter.get('/:id', requireAuth, async (req: AuthRequest, res) => {
   try {
@@ -802,6 +858,7 @@ processesRouter.get('/:id', requireAuth, async (req: AuthRequest, res) => {
           ]),
     ]);
 
+    // Usuarios únicos seleccionables para asignación SoD
     const uniqueUsersMap = new Map<
       number,
       { userId: number; fullName: string; email: string; sercopCertNumber: string | null }
@@ -908,8 +965,13 @@ processesRouter.get('/:id', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+// ============================================================================
+// SEGREGACIÓN DE FUNCIONES (SoD) — ASIGNAR PARTICIPANTE CON CONTROL NCI 401-01
+// ============================================================================
+
 const assignParticipantSchema = z.object({
   userId: z.number().int().positive().optional(),
+  // Permite registrar rápidamente un servidor colega por correo + nombre dentro de la entidad
   newMemberEmail: z.string().trim().email().optional(),
   newMemberFullName: z.string().trim().min(2).max(120).optional(),
   areaCode: z.enum(areaCodeEnum.enumValues),
@@ -965,15 +1027,13 @@ processesRouter.post('/:id/participants', requireAuth, async (req: AuthRequest, 
           .limit(1);
         if (!member) {
           res.status(403).json({
-            error:
-              'Solo puedes asignar usuarios que pertenezcan a tu organización o registrar un nuevo colega por correo.',
+            error: 'Solo puedes asignar usuarios que pertenezcan a tu organización o registrar un nuevo colega por correo.',
           });
           return;
         }
       } else if (found && found.id !== dbUser.id && !proc.organizationId) {
         res.status(403).json({
-          error:
-            'En modo Mi Puesto Individual solo puedes asignarte a ti mismo o registrar un colega por correo.',
+          error: 'En modo Mi Puesto Individual solo puedes asignarte a ti mismo o registrar un colega por correo.',
         });
         return;
       }
@@ -1131,6 +1191,10 @@ processesRouter.post('/:id/participants', requireAuth, async (req: AuthRequest, 
   }
 });
 
+// ============================================================================
+// DOBLE RELOJ Y HANDOFFS ENTRE ÁREAS (TAREAS Y CARRILES PARALELOS)
+// ============================================================================
+
 const updateTaskSchema = z.object({
   status: z.enum(['PENDING', 'IN_PROGRESS', 'COMPLETED', 'BLOCKED']),
 });
@@ -1207,6 +1271,7 @@ processesRouter.patch('/:id/tasks/:taskId', requireAuth, async (req: AuthRequest
 
     await db.update(processTasks).set(updatedFields).where(eq(processTasks.id, taskId));
 
+    // Handoff automático: si se completó el hito (y todo su grupo paralelo si aplica), activa el siguiente carril
     const refreshedTasks = allTasks.map((t) =>
       t.id === taskId
         ? {
@@ -1255,6 +1320,7 @@ processesRouter.patch('/:id/tasks/:taskId', requireAuth, async (req: AuthRequest
       }
     }
 
+    // Recalcular fase, área actual y estado global del expediente
     const latestTasks = await db
       .select()
       .from(processTasks)
@@ -1304,6 +1370,10 @@ processesRouter.patch('/:id/tasks/:taskId', requireAuth, async (req: AuthRequest
   }
 });
 
+// ============================================================================
+// DEVOLUCIONES CON SUPREMACÍA NORMATIVA (LEGAL vs. POLÍTICA INTERNA)
+// ============================================================================
+
 const createReturnSchema = z.object({
   taskId: z.number().int().positive().nullable().optional(),
   fromAreaCode: z.enum(areaCodeEnum.enumValues),
@@ -1349,6 +1419,9 @@ processesRouter.post('/:id/returns', requireAuth, async (req: AuthRequest, res) 
     let verifiedRuleId: number | null = null;
     let verifiedRuleCitation: string | null = null;
 
+    // REGLA DE SUPREMACÍA NORMATIVA:
+    // 1) Una devolución LEGAL exige obligatoriamente citar una regla literal vigente (level = LEGAL).
+    // 2) Una devolución INTERNAL_POLICY nunca puede vincularse a una regla legal ni disfrazarse de prohibición legal.
     if (input.category === 'LEGAL') {
       if (!input.normativeRuleId) {
         res.status(400).json({
@@ -1382,7 +1455,7 @@ processesRouter.post('/:id/returns', requireAuth, async (req: AuthRequest, res) 
 
     const extraHours =
       input.category === 'INTERNAL_POLICY'
-        ? Math.max(input.extraHoursAdded, 4)
+        ? Math.max(input.extraHoursAdded, 4) // Mínimo 4h estimadas si es fricción de política interna sin valor
         : input.extraHoursAdded;
 
     const [createdReturn] = await db
@@ -1402,6 +1475,7 @@ processesRouter.post('/:id/returns', requireAuth, async (req: AuthRequest, res) 
       })
       .returning();
 
+    // Si es POLÍTICA INTERNA: suma costo de fricción en horas y NUNCA bloquea legalmente el hito (solo marca RETURNED)
     if (input.category === 'INTERNAL_POLICY') {
       const nextTotalExtra = Number(proc.internalPolicyExtraHours) + extraHours;
       await db
@@ -1513,6 +1587,10 @@ processesRouter.patch(
   },
 );
 
+// ============================================================================
+// GENERACIÓN Y DESCARGA DE DOCUMENTOS (.docx) LLENADOS DESDE EL EXPEDIENTE
+// ============================================================================
+
 const generateDocSchema = z.object({
   templateId: z.number().int().positive(),
   customVariables: z.record(z.string(), z.string()).optional(),
@@ -1558,6 +1636,7 @@ processesRouter.post('/:id/generate-doc', requireAuth, async (req: AuthRequest, 
       return;
     }
 
+    // Antivirus Normativo bloquea la emisión oficial de documentos con cláusulas derogadas (FAIL)
     if (template.antivirusStatus === 'FAIL') {
       res.status(409).json({
         error:

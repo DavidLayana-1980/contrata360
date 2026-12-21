@@ -8,6 +8,7 @@ import {
   Radar,
   Scale,
   ShieldCheck,
+  Users,
 } from 'lucide-react';
 import { appConfig } from '../lib/config.ts';
 import {
@@ -18,6 +19,7 @@ import {
 
 export type WorkspaceSection =
   | 'mode'
+  | 'roles'
   | 'onboarding'
   | 'normative'
   | 'radar'
@@ -72,6 +74,16 @@ export function WorkspaceSidebar({
       icon: Building2,
       meta: MODE_LABELS[mode],
     },
+    ...(mode === 'ENTITY_MULTIAREA'
+      ? [
+          {
+            id: 'roles' as const,
+            label: 'Consola de Roles',
+            icon: Users,
+            meta: '13 áreas',
+          },
+        ]
+      : []),
     {
       id: 'onboarding',
       label: 'Onboarding Documental',
