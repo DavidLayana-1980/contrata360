@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, asc, desc, eq, inArray, isNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.ts';
 import { ensureCatalogSeeded } from '../db/bootstrap-data.ts';
@@ -22,7 +22,11 @@ import {
 import { getOrCreateUser } from '../db/users.ts';
 import { storageAdapter } from '../lib/storage-adapter.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
-import { assertUserCanAccessOrg, recordAuditEvent } from '../services/entitlements.ts';
+import {
+  assertUserCanAccessOrg,
+  evaluateEntitlementGuard,
+  recordAuditEvent,
+} from '../services/entitlements.ts';
 import {
   addBusinessHours,
   buildInitialProcessTasks,
@@ -598,6 +602,32 @@ processesRouter.post('/', requireAuth, async (req: AuthRequest, res) => {
       orgRecord = org ?? null;
     }
 
+    // Guardia real de cuota de expedientes activos (Bloque 9: limit.max_processes)
+    const [{ count: existingProcCountRaw }] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(processes)
+      .where(
+        input.organizationId
+          ? eq(processes.organizationId, input.organizationId)
+          : eq(processes.ownerUserId, dbUser.id),
+      );
+    const quotaCheck = await evaluateEntitlementGuard({
+      userId: dbUser.id,
+      activeOrgId: input.organizationId ?? null,
+      featureKey: 'limit.max_processes',
+      currentUsage: existingProcCountRaw ?? 0,
+      featureLabel: 'Límite de expedientes activos',
+    });
+    if (!quotaCheck.allowed) {
+      res.status(quotaCheck.httpStatus).json({
+        error: quotaCheck.message,
+        code: quotaCheck.code,
+        limit: quotaCheck.limit,
+        currentUsage: quotaCheck.currentUsage,
+      });
+      return;
+    }
+
     // Identificación institucional obligatoria (llave del puente bidireccional por RUC)
     let resolvedEntityRuc: string | null = null;
     let resolvedEntityName: string | null = null;
@@ -943,7 +973,6 @@ processesRouter.get('/:id', requireAuth, async (req: AuthRequest, res) => {
     }
 
     const dualClock = computeProcessDualClockSummary(tasks);
-
     res.json({
       process: {
         id: proc.id,

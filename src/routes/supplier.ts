@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.ts';
 import { ensureCatalogSeeded } from '../db/bootstrap-data.ts';
@@ -9,13 +9,20 @@ import {
   bidDecisionEnum,
   onboardingDocStatusEnum,
   organizations,
+  plans,
   procedureTypeEnum,
+  subscriptions,
   supplierVaultItems,
 } from '../db/schema.ts';
 import { getOrCreateUser } from '../db/users.ts';
 import { storageAdapter } from '../lib/storage-adapter.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
-import { assertUserCanAccessOrg, recordAuditEvent } from '../services/entitlements.ts';
+import {
+  assertUserCanAccessOrg,
+  evaluateEntitlementGuard,
+  recordAuditEvent,
+} from '../services/entitlements.ts';
+import { consumeCreditsAtomic } from '../services/billing-continuity.ts';
 import {
   analyzePliegoAndTdr,
   computeVaultItemEffectiveStatus,
@@ -368,6 +375,55 @@ supplierRouter.post('/bids/analyze', requireAuth, async (req: AuthRequest, res) 
       return;
     }
 
+    // Guardia real de entitlement en servidor (Bloque 9)
+    const entitlementCheck = await evaluateEntitlementGuard({
+      userId: dbUser.id,
+      activeOrgId: input.organizationId,
+      featureKey: 'mod.supplier_bid_analyzer',
+      featureLabel: 'Mesa de Análisis de Pliegos y TDR',
+    });
+    if (!entitlementCheck.allowed) {
+      res.status(entitlementCheck.httpStatus).json({
+        error: entitlementCheck.message,
+        code: entitlementCheck.code,
+      });
+      return;
+    }
+
+    // Verificar si la suscripción activa de la organización/usuario opera por créditos mensuales
+    const [meteredSub] = await db
+      .select({
+        id: subscriptions.id,
+        ownerOrgId: subscriptions.ownerOrgId,
+        ownerUserId: subscriptions.ownerUserId,
+        creditBalance: subscriptions.creditBalance,
+        entitlementsJson: plans.entitlementsJson,
+      })
+      .from(subscriptions)
+      .innerJoin(plans, eq(subscriptions.planId, plans.id))
+      .where(
+        and(
+          eq(subscriptions.ownerOrgId, input.organizationId),
+          inArray(subscriptions.status, ['ACTIVE', 'TRIAL']),
+        ),
+      )
+      .orderBy(desc(subscriptions.createdAt))
+      .limit(1);
+
+    const isCreditMetered =
+      Boolean(meteredSub) &&
+      typeof meteredSub.entitlementsJson?.['limit.monthly_bid_credits'] === 'number';
+
+    if (isCreditMetered && meteredSub && meteredSub.creditBalance < 1) {
+      res.status(402).json({
+        error:
+          'Saldo de créditos de análisis agotado (0 disponibles). Recarga un paquete de créditos en Planes y Permisos → Ledger de Créditos.',
+        code: 'CREDIT_BALANCE_INSUFFICIENT',
+        creditBalance: meteredSub.creditBalance,
+      });
+      return;
+    }
+
     let extractedText = (input.rawText ?? '').trim();
     let tdrStorageKey: string | null = null;
 
@@ -433,6 +489,36 @@ supplierRouter.post('/bids/analyze', requireAuth, async (req: AuthRequest, res) 
       })
       .returning();
 
+    // Consumo atómico en ledger de créditos (1 crédito por análisis de pliego/TDR)
+    let creditBalanceAfter: number | null = null;
+    if (isCreditMetered && meteredSub) {
+      const debit = await consumeCreditsAtomic({
+        subscriptionId: meteredSub.id,
+        organizationId: input.organizationId,
+        userId: dbUser.id,
+        cost: 1,
+        txType: 'CONSUME_BID_ANALYSIS',
+        referenceType: 'BID_ANALYSIS',
+        referenceId: String(created.id),
+        idempotencyKey: `bid-analyze:${created.id}`,
+        description: `Análisis de Pliego/TDR ${created.soceCode} (CPC ${created.cpcCode})`,
+        metadata: { soceCode: created.soceCode, cpcCode: created.cpcCode },
+        actorUserId: dbUser.id,
+      });
+
+      if (!debit.ok) {
+        await db.delete(bidAnalyses).where(eq(bidAnalyses.id, created.id));
+        res.status(402).json({
+          error:
+            'Saldo de créditos insuficiente al confirmar el análisis. Recarga créditos en Planes y Permisos.',
+          code: debit.code,
+          creditBalance: debit.currentBalance,
+        });
+        return;
+      }
+      creditBalanceAfter = debit.balanceAfter;
+    }
+
     await recordAuditEvent({
       organizationId: input.organizationId,
       actorUserId: dbUser.id,
@@ -447,6 +533,7 @@ supplierRouter.post('/bids/analyze', requireAuth, async (req: AuthRequest, res) 
         alertsCount: analysis.riskAlerts.length,
         recommendedDecision: analysis.recommendedDecision,
         rupCpcVerified: analysis.rupCpcVerified,
+        creditBalanceAfter,
       },
     });
 
@@ -474,6 +561,7 @@ supplierRouter.post('/bids/analyze', requireAuth, async (req: AuthRequest, res) 
         recommendationSummary: analysis.recommendationSummary,
         rupCpcVerified: analysis.rupCpcVerified,
         retention04Usd: analysis.retention04Usd,
+        creditBalanceAfter,
       },
     });
   } catch (error: unknown) {

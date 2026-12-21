@@ -455,3 +455,114 @@ export async function getUserByUid(uid: string) {
   const [user] = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
   return user ?? null;
 }
+
+export interface EntitlementGuardResult {
+  allowed: boolean;
+  code: 'OK' | 'ENTITLEMENT_REQUIRED' | 'QUOTA_EXCEEDED';
+  httpStatus: 200 | 402 | 403;
+  hasActiveSubscription: boolean;
+  resolvedValue: boolean | number | null;
+  limit: number | null;
+  currentUsage: number | null;
+  message: string;
+}
+
+/**
+ * Guardia real de entitlements en servidor (Bloque 9).
+ * - Si `strictRequireSubscription` es false (por defecto para adopción sin fricción),
+ *   aplica bloqueo duro cuando el usuario/organización tiene al menos una suscripción activa
+ *   y el módulo no está incluido o se excede el límite numérico contratado.
+ * - Si `strictRequireSubscription` es true, exige explícitamente una suscripción activa con la capacidad.
+ */
+export async function evaluateEntitlementGuard(params: {
+  userId: number;
+  activeOrgId: number | null;
+  featureKey: string;
+  currentUsage?: number;
+  strictRequireSubscription?: boolean;
+  featureLabel?: string;
+}): Promise<EntitlementGuardResult> {
+  const resolved = await resolveEntitlements(params.userId, params.activeOrgId);
+  const hasActiveSubscription = resolved.activeSubscriptions.length > 0;
+  const val = resolved.resolvedEntitlements[params.featureKey];
+  const label = params.featureLabel || params.featureKey;
+
+  if (!hasActiveSubscription) {
+    if (params.strictRequireSubscription) {
+      return {
+        allowed: false,
+        code: 'ENTITLEMENT_REQUIRED',
+        httpStatus: 402,
+        hasActiveSubscription: false,
+        resolvedValue: null,
+        limit: null,
+        currentUsage: params.currentUsage ?? null,
+        message: `Activa un plan que incluya "${label}" en Planes y Permisos para utilizar esta capacidad.`,
+      };
+    }
+    return {
+      allowed: true,
+      code: 'OK',
+      httpStatus: 200,
+      hasActiveSubscription: false,
+      resolvedValue: null,
+      limit: null,
+      currentUsage: params.currentUsage ?? null,
+      message: 'Acceso permitido en evaluación inicial sin suscripción restringida.',
+    };
+  }
+
+  // Validación de límite numérico (ej. limit.max_processes, limit.max_rucs)
+  if (params.featureKey.startsWith('limit.')) {
+    const numericLimit = typeof val === 'number' ? val : null;
+    if (numericLimit !== null && typeof params.currentUsage === 'number') {
+      if (params.currentUsage >= numericLimit) {
+        return {
+          allowed: false,
+          code: 'QUOTA_EXCEEDED',
+          httpStatus: 402,
+          hasActiveSubscription: true,
+          resolvedValue: numericLimit,
+          limit: numericLimit,
+          currentUsage: params.currentUsage,
+          message: `Has alcanzado la cuota de ${numericLimit} para "${label}". Amplía tu plan o licencia institucional en Planes y Permisos.`,
+        };
+      }
+    }
+    return {
+      allowed: true,
+      code: 'OK',
+      httpStatus: 200,
+      hasActiveSubscription: true,
+      resolvedValue: numericLimit,
+      limit: numericLimit,
+      currentUsage: params.currentUsage ?? null,
+      message: 'Cuota disponible.',
+    };
+  }
+
+  // Validación de módulo booleano (ej. mod.supplier_bid_analyzer, mod.auditoria_cge)
+  if (val === true) {
+    return {
+      allowed: true,
+      code: 'OK',
+      httpStatus: 200,
+      hasActiveSubscription: true,
+      resolvedValue: true,
+      limit: null,
+      currentUsage: null,
+      message: 'Módulo habilitado en la suscripción activa.',
+    };
+  }
+
+  return {
+    allowed: false,
+    code: 'ENTITLEMENT_REQUIRED',
+    httpStatus: 402,
+    hasActiveSubscription: true,
+    resolvedValue: false,
+    limit: null,
+    currentUsage: null,
+    message: `Tu plan activo no incluye el módulo "${label}". Actualiza tu suscripción en Planes y Permisos.`,
+  };
+}

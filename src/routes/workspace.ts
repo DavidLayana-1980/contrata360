@@ -5,6 +5,7 @@ import { ensureCatalogSeeded } from '../db/bootstrap-data.ts';
 import { db } from '../db/index.ts';
 import {
   consultantClientRucs,
+  creditLedgerEntries,
   entitlements,
   onboardingDocuments,
   onboardingRequirements,
@@ -32,6 +33,7 @@ import {
   resolveEntitlements,
   type OperatingMode,
 } from '../services/entitlements.ts';
+import { reconcileCommercialContinuityForOrg } from '../services/billing-continuity.ts';
 
 export const workspaceRouter = Router();
 workspaceRouter.use(requireAuth);
@@ -838,7 +840,7 @@ workspaceRouter.post('/subscriptions/activate', async (req: AuthRequest, res) =>
 
     const createdSub = await db.transaction(async (tx) => {
       if (ownerType === 'USER') {
- await tx
+        await tx
           .update(subscriptions)
           .set({ status: 'CANCELLED', updatedAt: new Date() })
           .where(and(eq(subscriptions.ownerUserId, dbUser.id), eq(subscriptions.status, 'ACTIVE')));
@@ -877,8 +879,36 @@ workspaceRouter.post('/subscriptions/activate', async (req: AuthRequest, res) =>
         await tx.insert(entitlements).values(entitlementRows);
       }
 
+      if (initialCredits > 0) {
+        await tx.insert(creditLedgerEntries).values({
+          subscriptionId: sub.id,
+          organizationId: ownerType === 'ORGANIZATION' ? organizationId! : null,
+          userId: ownerType === 'USER' ? dbUser.id : dbUser.id,
+          txType: 'GRANT_PLAN_CYCLE',
+          deltaCredits: initialCredits,
+          balanceAfter: initialCredits,
+          referenceType: 'SUBSCRIPTION',
+          referenceId: String(sub.id),
+          idempotencyKey: `sub-activate:${sub.id}`,
+          description: `Asignación inicial de ${initialCredits} créditos del plan ${selectedPlan.name}`,
+          metadataJson: { planCode: selectedPlan.code, ownerType },
+          createdByUserId: dbUser.id,
+        });
+      }
+
       return sub;
     });
+
+    // Continuidad comercial: si una Entidad Pública activa plan institucional, pausar planes personales (Cero Doble Cobro)
+    let continuitySummary: Awaited<ReturnType<typeof reconcileCommercialContinuityForOrg>> | null =
+      null;
+    if (ownerType === 'ORGANIZATION' && organizationId) {
+      continuitySummary = await reconcileCommercialContinuityForOrg({
+        organizationId,
+        coveringSubscriptionId: createdSub.id,
+        actorUserId: dbUser.id,
+      });
+    }
 
     await recordAuditEvent({
       organizationId: ownerType === 'ORGANIZATION' ? organizationId : null,
@@ -886,10 +916,19 @@ workspaceRouter.post('/subscriptions/activate', async (req: AuthRequest, res) =>
       action: 'SUBSCRIPTION_ACTIVATED',
       entityType: 'subscriptions',
       entityId: String(createdSub.id),
-      details: { planCode: selectedPlan.code, ownerType },
+      details: {
+        planCode: selectedPlan.code,
+        ownerType,
+        initialCredits,
+        continuitySummary,
+      },
     });
 
-    res.status(201).json({ subscription: createdSub, plan: selectedPlan });
+    res.status(201).json({
+      subscription: createdSub,
+      plan: selectedPlan,
+      continuity: continuitySummary,
+    });
   } catch (error) {
     console.error('Error in POST /api/workspace/subscriptions/activate:', error);
     res.status(500).json({ error: 'No se pudo activar el plan seleccionado.' });

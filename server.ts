@@ -21,6 +21,7 @@ import { supplierRouter } from './src/routes/supplier.ts';
 import { auditKnowledgeRouter } from './src/routes/audit-knowledge.ts';
 import { governanceRouter } from './src/routes/governance.ts';
 import { analyticsPolicyRouter } from './src/routes/analytics-policy.ts';
+import { billingRouter } from './src/routes/billing.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,7 +36,14 @@ async function startServer() {
 
   app.use(securityHeadersMiddleware);
   app.use(corsMiddleware);
-  app.use(express.json({ limit: '6mb' }));
+  app.use(
+    express.json({
+      limit: '6mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      },
+    }),
+  );
   app.use('/api', apiRateLimit);
   app.use('/api', csrfOriginGuard);
 
@@ -106,6 +114,9 @@ async function startServer() {
 
   // Rutas de Analítica de Fallos, Mejores Prácticas y Normativa Interna / Simplificación LOOETA
   app.use('/api/analytics-policy', analyticsPolicyRouter);
+
+  // Rutas de Ledger Atómico de Créditos, Continuidad Comercial y Facturación Dual (B2C / B2G SRI)
+  app.use('/api/billing', billingRouter);
 
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({

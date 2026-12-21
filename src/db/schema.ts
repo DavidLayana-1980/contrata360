@@ -72,6 +72,7 @@ export const subscriptionStatusEnum = pgEnum('subscription_status', [
   'TRIAL',
   'PAST_DUE',
   'CANCELLED',
+  'PAUSED_COVERED',
 ]);
 
 export const requirementSeverityEnum = pgEnum('requirement_severity', [
@@ -200,6 +201,38 @@ export const simplificationStatusEnum = pgEnum('simplification_status', [
   'ACCEPTED',
   'APPLIED',
   'DISMISSED',
+]);
+
+export const creditLedgerTxTypeEnum = pgEnum('credit_ledger_tx_type', [
+  'GRANT_PLAN_CYCLE',
+  'GRANT_TOPUP',
+  'CONSUME_BID_ANALYSIS',
+  'CONSUME_TEMPLATE_SCAN',
+  'CONSUME_AUDIT_EXPORT',
+  'REFUND_REVERSAL',
+  'CONTINUITY_CREDIT',
+  'EXPIRATION',
+]);
+
+export const continuityStatusEnum = pgEnum('continuity_status', [
+  'ACTIVE_PERSONAL',
+  'PAUSED_COVERED_BY_ENTITY',
+  'RESUMED_PORTABLE',
+  'MIGRATED_EXPANSION_FLOOR',
+]);
+
+export const b2gOrderStatusEnum = pgEnum('b2g_order_status', [
+  'PROFORMA_ISSUED',
+  'OC_RECEIVED',
+  'SRI_INVOICE_ISSUED',
+  'PAID_CONFIRMED',
+  'CANCELLED',
+]);
+
+export const webhookProcessStatusEnum = pgEnum('webhook_process_status', [
+  'PROCESSED',
+  'IGNORED_DUPLICATE',
+  'FAILED',
 ]);
 
 // ============================================================================
@@ -709,7 +742,6 @@ export const processTasks = pgTable(
   },
   (table) => [index('idx_tasks_process_phase').on(table.processId, table.phase)],
 );
-
 export const processReturns = pgTable(
   'process_returns',
   {
@@ -1207,6 +1239,165 @@ export const workflowSimplificationRecommendations = pgTable(
 );
 
 // ============================================================================
+// 11. BLOQUE 9: LEDGER DE CRÉDITOS ATÓMICO, CONTINUIDAD COMERCIAL Y FACTURACIÓN DUAL (B2C / B2G)
+// ============================================================================
+
+export const creditLedgerEntries = pgTable(
+  'credit_ledger_entries',
+  {
+    id: serial('id').primaryKey(),
+    subscriptionId: integer('subscription_id')
+      .references(() => subscriptions.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    txType: creditLedgerTxTypeEnum('tx_type').notNull(),
+    deltaCredits: integer('delta_credits').notNull(), // Positivo para abono, negativo para consumo
+    balanceAfter: integer('balance_after').notNull(),
+    referenceType: text('reference_type').notNull(), // SUBSCRIPTION | BID_ANALYSIS | TOPUP | WEBHOOK | CONTINUITY | B2G_ORDER
+    referenceId: text('reference_id').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    description: text('description').notNull(),
+    metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_credit_ledger_idempotency').on(table.idempotencyKey),
+    index('idx_credit_ledger_subscription').on(table.subscriptionId, table.createdAt),
+    index('idx_credit_ledger_org').on(table.organizationId, table.createdAt),
+    index('idx_credit_ledger_user').on(table.userId, table.createdAt),
+  ],
+);
+
+export const commercialContinuityStates = pgTable(
+  'commercial_continuity_states',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    personalSubscriptionId: integer('personal_subscription_id').references(() => subscriptions.id, {
+      onDelete: 'set null',
+    }),
+    coveringOrganizationId: integer('covering_organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    coveringSubscriptionId: integer('covering_subscription_id').references(() => subscriptions.id, {
+      onDelete: 'set null',
+    }),
+    status: continuityStatusEnum('status').notNull().default('ACTIVE_PERSONAL'),
+    zeroDoubleChargeActive: boolean('zero_double_charge_active').notNull().default(false),
+    preservedRemainingDays: integer('preserved_remaining_days').notNull().default(0),
+    expansionFloorSeats: integer('expansion_floor_seats').notNull().default(1),
+    expansionFloorUsd: numeric('expansion_floor_usd', { precision: 10, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    creditOffsetUsd: numeric('credit_offset_usd', { precision: 10, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    continuityNote: text('continuity_note').notNull().default(''),
+    lastTransitionAt: timestamp('last_transition_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_continuity_user').on(table.userId, table.status),
+    index('idx_continuity_org').on(table.coveringOrganizationId, table.status),
+  ],
+);
+
+export const billingWebhookEvents = pgTable(
+  'billing_webhook_events',
+  {
+    id: serial('id').primaryKey(),
+    provider: text('provider').notNull(), // STRIPE | PAYPHONE | KUSHKI | PLACETOPAY | SIMULATED_B2C
+    externalEventId: text('external_event_id').notNull(),
+    eventType: text('event_type').notNull(),
+    signatureVerified: boolean('signature_verified').notNull().default(false),
+    payloadHash: text('payload_hash').notNull(),
+    payloadJson: jsonb('payload_json').$type<Record<string, unknown>>().notNull().default({}),
+    status: webhookProcessStatusEnum('status').notNull().default('PROCESSED'),
+    subscriptionId: integer('subscription_id').references(() => subscriptions.id, {
+      onDelete: 'set null',
+    }),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    amountUsd: numeric('amount_usd', { precision: 10, scale: 2 }).notNull().default('0.00'),
+    currency: text('currency').notNull().default('USD'),
+    errorMessage: text('error_message'),
+    processedAt: timestamp('processed_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_billing_webhook_external_event').on(table.provider, table.externalEventId),
+    index('idx_billing_webhook_org').on(table.organizationId, table.createdAt),
+    index('idx_billing_webhook_user').on(table.userId, table.createdAt),
+  ],
+);
+
+export const b2gBillingOrders = pgTable(
+  'b2g_billing_orders',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    planId: integer('plan_id')
+      .references(() => plans.id)
+      .notNull(),
+    proformaNumber: text('proforma_number').notNull(),
+    fiscalYear: integer('fiscal_year').notNull(),
+    seatCount: integer('seat_count').notNull().default(10),
+    unitPriceUsd: numeric('unit_price_usd', { precision: 10, scale: 2 }).notNull(),
+    subtotalUsd: numeric('subtotal_usd', { precision: 10, scale: 2 }).notNull(),
+    continuityDiscountUsd: numeric('continuity_discount_usd', { precision: 10, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    ivaRatePct: numeric('iva_rate_pct', { precision: 5, scale: 2 }).notNull().default('15.00'),
+    ivaAmountUsd: numeric('iva_amount_usd', { precision: 10, scale: 2 }).notNull(),
+    totalUsd: numeric('total_usd', { precision: 10, scale: 2 }).notNull(),
+    expansionFloorProtected: boolean('expansion_floor_protected').notNull().default(true),
+    cpcSuggested: text('cpc_suggested').notNull().default('831410011'),
+    procurementChannel: text('procurement_channel').notNull().default('INFIMA_CUANTIA'),
+    status: b2gOrderStatusEnum('status').notNull().default('PROFORMA_ISSUED'),
+    purchaseOrderNumber: text('purchase_order_number'),
+    budgetCertNumber: text('budget_cert_number'),
+    soceProcessCode: text('soce_process_code'),
+    activatedSubscriptionId: integer('activated_subscription_id').references(
+      () => subscriptions.id,
+      { onDelete: 'set null' },
+    ),
+    sriInvoiceSequential: text('sri_invoice_sequential'),
+    sriAccessKey49: text('sri_access_key_49'),
+    sriAuthorizedAt: timestamp('sri_authorized_at'),
+    bceCurReference: text('bce_cur_reference'),
+    paidAt: timestamp('paid_at'),
+    validUntil: timestamp('valid_until').notNull(),
+    proformaSha256: text('proforma_sha256').notNull(),
+    notes: text('notes'),
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    approvedByUserId: integer('approved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_b2g_orders_proforma_number').on(table.proformaNumber),
+    index('idx_b2g_orders_org_status').on(table.organizationId, table.status),
+  ],
+);
+
+// ============================================================================
 // RELACIONES DRIZZLE
 // ============================================================================
 
@@ -1215,6 +1406,8 @@ export const usersRelations = relations(users, ({ many }) => ({
   subscriptions: many(subscriptions),
   onboardingDocuments: many(onboardingDocuments),
   sessions: many(userSessions),
+  creditLedgerEntries: many(creditLedgerEntries),
+  continuityStates: many(commercialContinuityStates),
 }));
 
 export const organizationsRelations = relations(organizations, ({ one, many }) => ({
@@ -1234,6 +1427,9 @@ export const organizationsRelations = relations(organizations, ({ one, many }) =
   failureEvents: many(processFailureEvents),
   internalNormativeDocuments: many(internalNormativeDocuments),
   simplificationRecommendations: many(workflowSimplificationRecommendations),
+  creditLedgerEntries: many(creditLedgerEntries),
+  b2gBillingOrders: many(b2gBillingOrders),
+  webhookEvents: many(billingWebhookEvents),
 }));
 
 export const subscriptionsRelations = relations(subscriptions, ({ one, many }) => ({
@@ -1242,6 +1438,7 @@ export const subscriptionsRelations = relations(subscriptions, ({ one, many }) =
     references: [plans.id],
   }),
   entitlements: many(entitlements),
+  creditLedgerEntries: many(creditLedgerEntries),
 }));
 
 export const processesRelations = relations(processes, ({ one, many }) => ({
