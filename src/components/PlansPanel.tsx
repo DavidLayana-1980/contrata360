@@ -22,8 +22,8 @@ const FEATURE_LABELS: Record<string, string> = {
   'mod.cpc_asistente': 'Asistente CPC Nivel 9 + Radar Anti-Fraccionamiento',
   'mod.sod_multiarea': 'Motor de Segregación de Funciones (SoD Multi-Área)',
   'mod.gen_governance': 'Gobierno de Giro Específico de Negocio (GEN)',
-  'mod.template_antivirus': 'Antivirus Normativo sobre Plantillas Propias (.docx)',
-  'mod.doble_reloj': 'Motor Doble Reloj (Plazo Legal + SLA Interno)',
+  'mod.template_antivirus': 'Verificación Normativa sobre Plantillas Propias (.docx)',
+  'mod.doble_reloj': 'Control Doble Reloj (Plazo Legal + SLA Interno)',
   'mod.normativa_literal': 'Referente Normativo Literal (LOSNCP / DE 193 / DE 461)',
   'mod.plantillas_base': 'Plantillas base actualizadas a 2025/2026',
   'mod.auditoria_cge': 'Exportación Expediente Auditoría CGE',
@@ -91,7 +91,7 @@ export function PlansPanel({ data, onRefresh }: PlansPanelProps) {
       await onRefresh();
       setFeedback({
         type: 'ok',
-        text: `Plan "${plan.name}" activado y permisos (entitlements) sincronizados en PostgreSQL.`,
+        text: `Plan "${plan.name}" activado correctamente. Tus módulos ya están disponibles.`,
       });
     } catch (err: unknown) {
       setFeedback({
@@ -110,11 +110,11 @@ export function PlansPanel({ data, onRefresh }: PlansPanelProps) {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-2xl font-semibold tracking-tight text-slate-900">
-            Planes modulares y control de permisos
+            Planes y módulos habilitados
           </h2>
           <p className="mt-1 text-sm text-slate-600">
-            Modelo Bottom-Up para funcionarios individuales (&ldquo;Mi Puesto&rdquo;), licencia
-            institucional multi-área y cuentas de Proveedores o Consultores Multi-RUC.
+            Planes individuales por rol para funcionarios, licencias institucionales multi-área y
+            suscripciones para Proveedores o Consultores Multi-RUC.
           </p>
         </div>
 
@@ -156,7 +156,6 @@ export function PlansPanel({ data, onRefresh }: PlansPanelProps) {
         </div>
       )}
 
-      {/* Catálogo de planes */}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {filteredPlans.map((plan) => {
           const isCurrent = activePlanCodes.has(plan.code);
@@ -169,7 +168,8 @@ export function PlansPanel({ data, onRefresh }: PlansPanelProps) {
             >
               <div>
                 <p className="text-xs font-medium text-slate-500">
-                  {AUDIENCE_LABELS[plan.audience]} · {plan.billingCycle === 'ANNUAL' ? 'Anual' : 'Mensual'}
+                  {AUDIENCE_LABELS[plan.audience]} ·{' '}
+                  {plan.billingCycle === 'ANNUAL' ? 'Anual' : 'Mensual'}
                 </p>
                 <h3 className="mt-1.5 text-base font-semibold text-slate-900">{plan.name}</h3>
                 <p className="mt-2 font-mono text-2xl font-semibold text-slate-900 tabular-nums">
@@ -221,14 +221,13 @@ export function PlansPanel({ data, onRefresh }: PlansPanelProps) {
         })}
       </div>
 
-      {/* Tabla de Entitlements resueltos */}
       <section className="rounded-lg border border-slate-200 bg-white">
         <div className="border-b border-slate-200 px-6 py-4">
           <h3 className="text-sm font-semibold text-slate-900">
-            Permisos efectivos resueltos en tu sesión (Entitlements)
+            Capacidades y límites activos en tu cuenta
           </h3>
           <p className="mt-0.5 text-xs text-slate-500">
-            Combinación en tiempo real de tus suscripciones personales y de la organización activa.
+            Resumen actualizado de tus suscripciones personales y las de tu organización activa.
           </p>
         </div>
 
@@ -236,8 +235,8 @@ export function PlansPanel({ data, onRefresh }: PlansPanelProps) {
           <div className="flex items-center gap-2 px-6 py-8 text-sm text-slate-500">
             <Lock className="h-4 w-4 text-slate-400" />
             <span>
-              No tienes módulos activos todavía. Activa uno de los planes superiores para desbloquear
-              capacidades operativas.
+              Aún no tienes módulos activos. Selecciona un plan arriba para habilitar las
+              herramientas de tu perfil.
             </span>
           </div>
         ) : (
@@ -246,7 +245,6 @@ export function PlansPanel({ data, onRefresh }: PlansPanelProps) {
               <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
                 <tr>
                   <th className="px-6 py-3">Capacidad / Cuota</th>
-                  <th className="px-4 py-3">Clave técnica</th>
                   <th className="px-6 py-3 text-right">Estado / Límite</th>
                 </tr>
               </thead>
@@ -256,7 +254,6 @@ export function PlansPanel({ data, onRefresh }: PlansPanelProps) {
                     <td className="px-6 py-2.5 font-medium text-slate-900">
                       {FEATURE_LABELS[key] || key}
                     </td>
-                    <td className="px-4 py-2.5 font-mono text-xs text-slate-500">{key}</td>
                     <td className="px-6 py-2.5 text-right font-mono text-xs font-medium tabular-nums">
                       {typeof val === 'boolean' ? (
                         <span className={val ? 'text-emerald-700' : 'text-slate-400'}>

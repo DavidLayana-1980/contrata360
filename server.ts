@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { getOrCreateUser, getUserWithSubscriptions } from './src/db/users.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { authRouter } from './src/routes/auth.ts';
 import { workspaceRouter } from './src/routes/workspace.ts';
 import { normativeRouter } from './src/routes/normative.ts';
 import { processesRouter } from './src/routes/processes.ts';
@@ -15,7 +16,7 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   const port = Number(process.env['PORT'] || 3000);
-  const appName = process.env['APP_NAME'] || 'NormaPublica EC';
+  const appName = process.env['APP_NAME'] || 'Contrata 360';
 
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '6mb' }));
@@ -44,7 +45,10 @@ async function startServer() {
     }
   });
 
-  // Rutas del Bloque 2: Identidad, Modalidad, Planes/Entitlements y Onboarding Documental
+  // Rutas de Autenticación, 3 Portales, Verificación SRI y Consola Central de Roles
+  app.use('/api/auth', authRouter);
+
+  // Rutas del Bloque 2: Identidad, Modalidad, Planes/Permisos y Onboarding Documental
   app.use('/api/workspace', workspaceRouter);
 
   // Rutas del Bloque 3: Motor Normativo Literal, Asistente CPC Nivel 9, GEN y Radar Anti-Fraccionamiento

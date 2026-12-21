@@ -1,5 +1,14 @@
-import { useState, type FormEvent } from 'react';
-import { Building2, Plus, ShieldCheck, UserCheck } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  CheckCircle2,
+  Loader2,
+  Plus,
+  Search,
+  ShieldCheck,
+  UserCheck,
+} from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import {
   MODE_LABELS,
@@ -11,6 +20,15 @@ interface ModeAndOrgPanelProps {
   data: WorkspaceBootstrap;
   onChangeMode: (mode: OperatingMode) => void;
   onRefresh: (override?: { mode?: OperatingMode; orgId?: number | null }) => Promise<void>;
+}
+
+interface LookupStatus {
+  validChecksum: boolean;
+  foundInOfficialRegistry: boolean;
+  message: string;
+  taxpayerKindLabel?: string;
+  provinceName?: string;
+  status?: string | null;
 }
 
 export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPanelProps) {
@@ -32,6 +50,8 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
   );
   const [orgName, setOrgName] = useState('');
   const [orgRuc, setOrgRuc] = useState('');
+  const [orgRucLoading, setOrgRucLoading] = useState(false);
+  const [orgRucStatus, setOrgRucStatus] = useState<LookupStatus | null>(null);
   const [entitySizeMode, setEntitySizeMode] = useState<'STRICT_CORPORATE' | 'SMALL_ENTITY_LT3'>(
     'STRICT_CORPORATE',
   );
@@ -39,6 +59,8 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
 
   const [clientName, setClientName] = useState('');
   const [clientRuc, setClientRuc] = useState('');
+  const [clientRucLoading, setClientRucLoading] = useState(false);
+  const [clientRucStatus, setClientRucStatus] = useState<LookupStatus | null>(null);
   const [creatingClient, setCreatingClient] = useState(false);
 
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -47,6 +69,50 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
   const activeEntity = data.memberships.find(
     (m) => m.organizationId === activeOrgId && m.type === 'ENTITY',
   );
+
+  const lookupRuc = async (ruc: string, target: 'ORG' | 'CLIENT') => {
+    const clean = ruc.replace(/\D/g, '');
+    if (clean.length !== 13) return;
+    if (target === 'ORG') {
+      setOrgRucLoading(true);
+      setOrgRucStatus(null);
+    } else {
+      setClientRucLoading(true);
+      setClientRucStatus(null);
+    }
+    try {
+      const res = await fetch(`/api/auth/lookup-id/${clean}`);
+      const payload = (await res.json()) as LookupStatus & { legalName?: string | null };
+      if (target === 'ORG') {
+        setOrgRucStatus(payload);
+        if (payload.legalName) setOrgName(payload.legalName);
+      } else {
+        setClientRucStatus(payload);
+        if (payload.legalName) setClientName(payload.legalName);
+      }
+    } catch {
+      // Permite ingreso manual si el SRI no responde
+    } finally {
+      if (target === 'ORG') setOrgRucLoading(false);
+      else setClientRucLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (orgRuc.length === 13) {
+      void lookupRuc(orgRuc, 'ORG');
+    } else {
+      setOrgRucStatus(null);
+    }
+  }, [orgRuc]);
+
+  useEffect(() => {
+    if (clientRuc.length === 13) {
+      void lookupRuc(clientRuc, 'CLIENT');
+    } else {
+      setClientRucStatus(null);
+    }
+  }, [clientRuc]);
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
@@ -97,6 +163,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
 
       setOrgName('');
       setOrgRuc('');
+      setOrgRucStatus(null);
       const nextMode: OperatingMode =
         orgType === 'ENTITY'
           ? 'ENTITY_MULTIAREA'
@@ -104,7 +171,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
             ? 'CONSULTANT_MULTI_RUC'
             : 'SUPPLIER';
       await onRefresh({ mode: nextMode, orgId: payload.organization?.id ?? null });
-      setFeedback({ type: 'ok', text: 'Organización registrada correctamente en PostgreSQL.' });
+      setFeedback({ type: 'ok', text: 'Organización registrada correctamente.' });
     } catch (err: unknown) {
       setFeedback({
         type: 'err',
@@ -135,11 +202,12 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
 
       setClientName('');
       setClientRuc('');
+      setClientRucStatus(null);
       await onRefresh({
         mode: 'CONSULTANT_MULTI_RUC',
         orgId: payload.organization?.id ?? null,
       });
-      setFeedback({ type: 'ok', text: 'RUC cliente creado con bóveda aislada.' });
+      setFeedback({ type: 'ok', text: 'RUC cliente registrado con bóveda independiente.' });
     } catch (err: unknown) {
       setFeedback({
         type: 'err',
@@ -182,7 +250,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
     {
       mode: 'INDIVIDUAL_SERVANT',
       title: 'Mi Puesto Individual (Funcionario)',
-      summary: 'Opera tu rol puntual (Administrador, Requirente o Compras) sin esperar compra institucional.',
+      summary: 'Opera tu rol puntual (Administrador, Requirente o Compras) o procesos delegados.',
     },
     {
       mode: 'SUPPLIER',
@@ -204,7 +272,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
         </h2>
         <p className="mt-1 text-sm text-slate-600">
           Cambia de modalidad sin perder trazabilidad, configura tu Certificación SERCOP y administra
-          tus organizaciones o RUCs aislados.
+          tus organizaciones o RUCs independientes.
         </p>
       </div>
 
@@ -220,7 +288,6 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
         </div>
       )}
 
-      {/* Selector de modalidad */}
       <section>
         <h3 className="text-sm font-semibold text-slate-900">01. Selecciona cómo deseas operar</h3>
         <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -251,7 +318,6 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
         </div>
       </section>
 
-      {/* Configuración de SoD si hay Entidad activa */}
       {activeEntity && mode === 'ENTITY_MULTIAREA' && (
         <section className="rounded-lg border border-slate-200 bg-white p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -262,7 +328,11 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
               </div>
               <p className="mt-1 text-xs text-slate-600">
                 RUC <span className="font-mono tabular-nums">{activeEntity.ruc}</span> · Carril GEN:{' '}
-                <span className={activeEntity.genEnabled ? 'font-medium text-emerald-700' : 'text-slate-500'}>
+                <span
+                  className={
+                    activeEntity.genEnabled ? 'font-medium text-emerald-700' : 'text-slate-500'
+                  }
+                >
                   {activeEntity.genEnabled
                     ? `Habilitado (${activeEntity.genAllowedCpcs.length} CPCs)`
                     : 'Bloqueado (solo Régimen Común)'}
@@ -302,7 +372,6 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
         </section>
       )}
 
-      {/* Formularios: Perfil SERCOP + Registro de Organización */}
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-lg border border-slate-200 bg-white p-6">
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
@@ -373,7 +442,8 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
             <span>03. Registrar Entidad, Proveedor o Consultora</span>
           </div>
           <p className="mt-1 text-xs text-slate-500">
-            Cada organización opera en su propia bóveda aislada identificada por su RUC de 13 dígitos.
+            Ingresa el RUC de 13 dígitos para verificar y autocompletar automáticamente la razón
+            social desde el SRI.
           </p>
 
           <form onSubmit={(e) => void handleCreateOrg(e)} className="mt-4 space-y-4">
@@ -385,7 +455,9 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                 <select
                   id="org-type"
                   value={orgType}
-                  onChange={(e) => setOrgType(e.target.value as 'ENTITY' | 'SUPPLIER' | 'CONSULTANT')}
+                  onChange={(e) =>
+                    setOrgType(e.target.value as 'ENTITY' | 'SUPPLIER' | 'CONSULTANT')
+                  }
                   className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
                 >
                   <option value="ENTITY">Entidad Contratante (EP / GAD / Estado)</option>
@@ -398,19 +470,52 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                 <label htmlFor="org-ruc" className="block text-xs font-medium text-slate-700">
                   RUC (13 dígitos)
                 </label>
-                <input
-                  id="org-ruc"
-                  type="text"
-                  required
-                  maxLength={13}
-                  pattern="\d{13}"
-                  value={orgRuc}
-                  onChange={(e) => setOrgRuc(e.target.value.replace(/\D/g, ''))}
-                  placeholder="1768152560001"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none"
-                />
+                <div className="mt-1 flex gap-1.5">
+                  <input
+                    id="org-ruc"
+                    type="text"
+                    required
+                    maxLength={13}
+                    pattern="\d{13}"
+                    value={orgRuc}
+                    onChange={(e) => setOrgRuc(e.target.value.replace(/\D/g, ''))}
+                    placeholder="1760003410001"
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={orgRuc.length !== 13 || orgRucLoading}
+                    onClick={() => void lookupRuc(orgRuc, 'ORG')}
+                    className="inline-flex shrink-0 items-center justify-center rounded-md border border-slate-300 bg-slate-50 px-2.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    {orgRucLoading ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Search className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
               </div>
             </div>
+
+            {orgRucStatus && (
+              <div
+                className={`flex items-center gap-2 rounded-md border px-3 py-2 text-xs ${
+                  !orgRucStatus.validChecksum
+                    ? 'border-red-200 bg-red-50 text-red-800'
+                    : orgRucStatus.foundInOfficialRegistry
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-700'
+                }`}
+              >
+                {!orgRucStatus.validChecksum ? (
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                )}
+                <span>{orgRucStatus.message}</span>
+              </div>
+            )}
 
             <div>
               <label htmlFor="org-name" className="block text-xs font-medium text-slate-700">
@@ -422,7 +527,11 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                 required
                 value={orgName}
                 onChange={(e) => setOrgName(e.target.value)}
-                placeholder="Ej. Empresa Pública Municipal de Agua Potable EP"
+                placeholder={
+                  orgRucLoading
+                    ? 'Consultando en el SRI…'
+                    : 'Se autocompleta al ingresar el RUC'
+                }
                 className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
               />
             </div>
@@ -458,7 +567,6 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
         </section>
       </div>
 
-      {/* Consola Multi-RUC para Consultores */}
       {mode === 'CONSULTANT_MULTI_RUC' && (
         <section className="rounded-lg border border-slate-200 bg-white p-6">
           <h3 className="text-sm font-semibold text-slate-900">
@@ -481,32 +589,51 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                   Agregar nuevo RUC cliente a {consultantOrg.name}
                 </p>
                 <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      required
+                      maxLength={13}
+                      pattern="\d{13}"
+                      value={clientRuc}
+                      onChange={(e) => setClientRuc(e.target.value.replace(/\D/g, ''))}
+                      placeholder="RUC (13 dígitos)"
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={clientRuc.length !== 13 || clientRucLoading}
+                      onClick={() => void lookupRuc(clientRuc, 'CLIENT')}
+                      className="inline-flex shrink-0 items-center justify-center rounded-md border border-slate-300 bg-slate-50 px-2.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      {clientRucLoading ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Search className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
                   <input
                     type="text"
                     required
                     value={clientName}
                     onChange={(e) => setClientName(e.target.value)}
-                    placeholder="Razón social del proveedor"
+                    placeholder={
+                      clientRucLoading ? 'Consultando en el SRI…' : 'Razón social del proveedor'
+                    }
                     className="rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
                   />
-                  <input
-                    type="text"
-                    required
-                    maxLength={13}
-                    pattern="\d{13}"
-                    value={clientRuc}
-                    onChange={(e) => setClientRuc(e.target.value.replace(/\D/g, ''))}
-                    placeholder="RUC (13 dígitos)"
-                    className="rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none"
-                  />
                 </div>
+                {clientRucStatus && (
+                  <p className="text-xs text-emerald-800">{clientRucStatus.message}</p>
+                )}
                 <button
                   type="submit"
                   disabled={creatingClient}
                   className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  {creatingClient ? 'Vinculando…' : 'Registrar RUC aislado'}
+                  {creatingClient ? 'Vinculando…' : 'Registrar RUC independiente'}
                 </button>
               </form>
 
@@ -523,7 +650,9 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                     {data.clientRucs.map((c) => (
                       <li key={c.linkId} className="flex items-center justify-between py-2.5 text-sm">
                         <span className="font-medium text-slate-900">{c.name}</span>
-                        <span className="font-mono text-xs text-slate-500 tabular-nums">{c.ruc}</span>
+                        <span className="font-mono text-xs text-slate-500 tabular-nums">
+                          {c.ruc}
+                        </span>
                       </li>
                     ))}
                   </ul>
@@ -534,7 +663,6 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
         </section>
       )}
 
-      {/* Tabla de organizaciones actuales del usuario */}
       <section className="rounded-lg border border-slate-200 bg-white">
         <div className="border-b border-slate-200 px-6 py-4">
           <h3 className="text-sm font-semibold text-slate-900">
@@ -549,7 +677,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
           <div className="px-6 py-8 text-sm text-slate-500">
             Aún no perteneces a ninguna organización. Si operas en modo{' '}
             <strong className="font-medium text-slate-800">Mi Puesto Individual</strong>, puedes
-            trabajar directamente en Onboarding Documental sin registrar entidad.
+            trabajar directamente en Expedientes y Onboarding Documental sin registrar entidad.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -576,9 +704,9 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                     </td>
                     <td className="px-4 py-3 text-xs text-slate-600">
                       {m.type === 'ENTITY'
-                        ? `${m.entitySizeMode === 'STRICT_CORPORATE' ? 'Estricto' : '< 3 servidores'} · GEN ${
-                            m.genEnabled ? 'Activo' : 'Inactivo'
-                          }`
+                        ? `${
+                            m.entitySizeMode === 'STRICT_CORPORATE' ? 'Estricto' : '< 3 servidores'
+                          } · GEN ${m.genEnabled ? 'Activo' : 'Inactivo'}`
                         : 'Aislado por RUC'}
                     </td>
                   </tr>
