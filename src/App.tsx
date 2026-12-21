@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { LogIn, LogOut, Scale } from 'lucide-react';
 import { ModeAndOrgPanel } from './components/ModeAndOrgPanel.tsx';
+import { NormativeCpcPanel } from './components/NormativeCpcPanel.tsx';
 import { OnboardingPanel } from './components/OnboardingPanel.tsx';
 import { PlansPanel } from './components/PlansPanel.tsx';
+import { RadarPanel } from './components/RadarPanel.tsx';
 import { WorkspaceSidebar, type WorkspaceSection } from './components/WorkspaceSidebar.tsx';
 import { appConfig } from './lib/config.ts';
 import { auth, authFetch, logOut, signInWithGoogle } from './lib/firebase.ts';
@@ -16,6 +18,8 @@ import {
 const SECTION_LABELS: Record<WorkspaceSection, string> = {
   mode: 'Entorno y Modalidad',
   onboarding: 'Onboarding Documental',
+  normative: 'Motor Normativo, CPC Nivel 9 y GEN',
+  radar: 'Radar Anti-Fraccionamiento y Recurrencia DE 193',
   plans: 'Planes y Permisos',
 };
 
@@ -291,6 +295,13 @@ export default function App() {
                   onRefresh={() => fetchWorkspace()}
                 />
               )}
+              {activeSection === 'normative' && (
+                <NormativeCpcPanel
+                  data={workspace}
+                  onRefreshWorkspace={() => fetchWorkspace()}
+                />
+              )}
+              {activeSection === 'radar' && <RadarPanel data={workspace} />}
               {activeSection === 'plans' && (
                 <PlansPanel data={workspace} onRefresh={() => fetchWorkspace()} />
               )}

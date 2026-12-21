@@ -6,6 +6,7 @@ import { createServer as createViteServer } from 'vite';
 import { getOrCreateUser, getUserWithSubscriptions } from './src/db/users.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { workspaceRouter } from './src/routes/workspace.ts';
+import { normativeRouter } from './src/routes/normative.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -44,6 +45,9 @@ async function startServer() {
 
   // Rutas del Bloque 2: Identidad, Modalidad, Planes/Entitlements y Onboarding Documental
   app.use('/api/workspace', workspaceRouter);
+
+  // Rutas del Bloque 3: Motor Normativo Literal, Asistente CPC Nivel 9, GEN y Radar Anti-Fraccionamiento
+  app.use('/api/normative', normativeRouter);
 
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({

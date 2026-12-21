@@ -14,7 +14,9 @@ export async function runCatalogSeed(force = false): Promise<void> {
   if (!force) {
     const [{ value: planCount }] = await db.select({ value: count() }).from(plans);
     const [{ value: reqCount }] = await db.select({ value: count() }).from(onboardingRequirements);
-    if (planCount >= 6 && reqCount >= 11) {
+    const [{ value: ruleCount }] = await db.select({ value: count() }).from(normativeRules);
+    const [{ value: cpcCount }] = await db.select({ value: count() }).from(cpcCatalog);
+    if (planCount >= 6 && reqCount >= 16 && ruleCount >= 10 && cpcCount >= 15) {
       return;
     }
   }
@@ -27,16 +29,21 @@ export async function runCatalogSeed(force = false): Promise<void> {
       title: 'LOSNCP Reformada (Oct 2025) + RGLOSNCP (DE 193 y DE 461 Jul 2026)',
       effectiveFrom: new Date('2026-07-30T00:00:00Z'),
       summary:
-        'Marco vigente post-reforma: Ínfima fija USD 10.000 (incluye consultoría), eliminación de Menor Cuantía y Cotización, Perfil de Integridad, retención 0,4% >= USD 1M y Consultas Preliminares al Mercado.',
+        'Marco vigente post-reforma: Ínfima fija USD 10.000 (incluye consultoría), eliminación de Menor Cuantía, Cotización, Lista Corta y Contratación Directa, Perfil de Integridad 2026, retención 0,4% >= USD 1M y Consultas Preliminares al Mercado.',
       isCurrent: true,
     })
     .onConflictDoUpdate({
       target: normativeVersions.code,
-      set: { isCurrent: true },
+      set: {
+        title: 'LOSNCP Reformada (Oct 2025) + RGLOSNCP (DE 193 y DE 461 Jul 2026)',
+        summary:
+          'Marco vigente post-reforma: Ínfima fija USD 10.000 (incluye consultoría), eliminación de Menor Cuantía, Cotización, Lista Corta y Contratación Directa, Perfil de Integridad 2026, retención 0,4% >= USD 1M y Consultas Preliminares al Mercado.',
+        isCurrent: true,
+      },
     })
     .returning();
 
-  // 2. Reglas normativas literales base
+  // 2. Reglas normativas literales (LOSNCP Oct 2025 / DE 193 / DE 461 / NCI CGE)
   const baseRules: Array<Omit<typeof normativeRules.$inferInsert, 'normativeVersionId'>> = [
     {
       ruleCode: 'INFIMA-UMBRAL-10K',
@@ -49,21 +56,77 @@ export async function runCatalogSeed(force = false): Promise<void> {
       whatProceeds:
         'Contrataciones puntuales ≤ USD 10.000 sin IVA, incluida consultoría menor, siempre que no exista fraccionamiento anual.',
       whatDoesNotProceed:
-        'Dividir compras recurrentes para evadir Subasta Inversa o Concurso Público, ni usar fórmula histórica del PIE.',
+        'Dividir compras recurrentes para evadir Subasta Inversa, Licitación o Concurso Público, ni calcular umbrales con el coeficiente histórico del PIE.',
       isBlocking: true,
     },
     {
-      ruleCode: 'SOD-SEPARACION-NCI',
-      phase: 'CONTRACTUAL',
+      ruleCode: 'PROCEDIMIENTOS-DEROGADOS-2025',
+      phase: 'PREPARATORIA',
       procedureType: null,
       level: 'LEGAL',
-      citation: 'Normas de Control Interno CGE (Acuerdo 004-CG-2023) NCI 401-01 y RGLOSNCP (DE 193)',
+      citation: 'Reforma LOSNCP (RO 4.° Sup. N.° 140, 07-oct-2025) y DE 193 (28-oct-2025)',
       literalText:
-        'Las funciones de autorización, ejecución, registro y custodia deben recaer en servidores distintos. En recepción interviene obligatoriamente el Administrador del Contrato y un técnico que no haya intervenido en la ejecución (más Guardalmacén en bienes).',
+        'Se eliminan del sistema los procedimientos de Menor Cuantía, Cotización, Lista Corta y Contratación Directa de consultoría, así como el informe previo de pertinencia de la Contraloría General del Estado.',
       whatProceeds:
-        'Designar servidores independientes por rol en cada expediente; en entidades con menos de 3 servidores, documentar excepción motivada.',
+        'Enrutar bienes/servicios normalizados > USD 10.000 a Subasta Inversa, no normalizados u obras > USD 10.000 a Licitación, y consultoría > USD 10.000 a Concurso Público.',
       whatDoesNotProceed:
-        'Acumular Administrador de Contrato y Guardalmacén, o asignar como Técnico de Recepción a quien ejecutó o fiscalizó el contrato.',
+        'Utilizar plantillas, resoluciones o flujos que invoquen Menor Cuantía, Cotización, Lista Corta o Contratación Directa.',
+      isBlocking: true,
+    },
+    {
+      ruleCode: 'CATALOGO-ELECTRONICO-DESBLOQUEO',
+      phase: 'PREPARATORIA',
+      procedureType: 'CATALOGO_ELECTRONICO',
+      level: 'LEGAL',
+      citation: 'LOSNCP Art. 44-46 y RGLOSNCP (DE 193)',
+      literalText:
+        'Antes de iniciar cualquier procedimiento de régimen común o ínfima cuantía, la entidad debe verificar si el bien o servicio normalizado consta en el Catálogo Electrónico del SERCOP.',
+      whatProceeds:
+        'Adquirir obligatoriamente mediante orden de compra en Catálogo Electrónico cuando el CPC Nivel 9 esté catalogado; si no existe stock o especificación compatible, tramitar el desbloqueo motivado.',
+      whatDoesNotProceed:
+        'Contratar por Ínfima Cuantía o Subasta Inversa un CPC disponible en Catálogo Electrónico sin autorización/desbloqueo previo.',
+      isBlocking: true,
+    },
+    {
+      ruleCode: 'SUBASTA-INVERSA-NORMALIZADOS',
+      phase: 'PRECONTRACTUAL',
+      procedureType: 'SUBASTA_INVERSA',
+      level: 'LEGAL',
+      citation: 'LOSNCP Art. 47 (Ref. Oct 2025) y RGLOSNCP (DE 193)',
+      literalText:
+        'Para la adquisición de bienes y servicios normalizados que no consten en el Catálogo Electrónico y cuya cuantía supere los USD 10.000 sin IVA, se aplicará obligatoriamente la Subasta Inversa Electrónica.',
+      whatProceeds:
+        'Definir especificaciones técnicas claras y objetivas sin direccionamiento de marca, con puja o negociación conforme el reglamento.',
+      whatDoesNotProceed:
+        'Usar Subasta Inversa para obras, consultoría o bienes/servicios no normalizados.',
+      isBlocking: true,
+    },
+    {
+      ruleCode: 'LICITACION-OBRAS-NO-NORMALIZADOS',
+      phase: 'PRECONTRACTUAL',
+      procedureType: 'LICITACION',
+      level: 'LEGAL',
+      citation: 'LOSNCP Art. 48 (Ref. Oct 2025), DE 193 y Res. R.E-SERCOP-2026-0008',
+      literalText:
+        'La Licitación aplica para la contratación de obras y de bienes o servicios no normalizados cuyo presupuesto referencial supere los USD 10.000 sin IVA, utilizando los modelos obligatorios de pliegos vigentes.',
+      whatProceeds:
+        'Conformar Comisión Técnica, aplicar parámetros de evaluación objetivos (cumple/no cumple y puntaje) y exigir el Formulario de Perfil de Integridad 2026.',
+      whatDoesNotProceed:
+        'Fragmentar obras o servicios no normalizados en varias ínfimas o usar pliegos anteriores a la reforma 2025/2026.',
+      isBlocking: true,
+    },
+    {
+      ruleCode: 'CONCURSO-CONSULTORIA-MAYOR-10K',
+      phase: 'PRECONTRACTUAL',
+      procedureType: 'CONCURSO_CONSULTORIA',
+      level: 'LEGAL',
+      citation: 'LOSNCP Art. 40 (Ref. Oct 2025) y RGLOSNCP (DE 193)',
+      literalText:
+        'Toda consultoría cuyo presupuesto referencial supere USD 10.000 sin IVA se tramita mediante Concurso Público de Consultoría, privilegiando capacidad técnica, experiencia y metodología.',
+      whatProceeds:
+        'Aplicar Concurso Público para estudios, diseños, fiscalización y asesorías > USD 10.000; usar Ínfima Cuantía únicamente si el valor total es ≤ USD 10.000 sin IVA.',
+      whatDoesNotProceed:
+        'Tramitar consultorías > USD 10.000 mediante Contratación Directa o Lista Corta (procedimientos derogados).',
       isBlocking: true,
     },
     {
@@ -75,9 +138,37 @@ export async function runCatalogSeed(force = false): Promise<void> {
       literalText:
         'El Giro Específico del Negocio aplica únicamente a empresas públicas en riesgo de competencia, sobre los códigos CPC Nivel 9 autorizados por el SERCOP y con Reglamento Interno remitido al Portal en el término improrrogable de 30 días.',
       whatProceeds:
-        'Contratar vía GEN exclusivamente los CPC Nivel 9 incluidos en la resolución SERCOP vigente y publicar todas las fases.',
+        'Contratar vía GEN exclusivamente los CPC Nivel 9 incluidos en la resolución SERCOP vigente y publicar todas las fases en el Portal.',
       whatDoesNotProceed:
-        'Tramitar bienes o servicios de giro común (limpieza, papelería, mobiliario) bajo GEN o sin reglamento interno publicado.',
+        'Tramitar bienes o servicios de giro común (limpieza, papelería, mobiliario) bajo GEN o sin reglamento interno publicado dentro del plazo de 30 días.',
+      isBlocking: true,
+    },
+    {
+      ruleCode: 'DE461-CONSULTA-PRELIMINAR-MERCADO',
+      phase: 'PREPARATORIA',
+      procedureType: null,
+      level: 'BEST_PRACTICE',
+      citation: 'Decreto Ejecutivo N.° 461 Art. 62.1 (RO 337, 30-jul-2026)',
+      literalText:
+        'Las entidades contratantes pueden realizar Consultas Preliminares al Mercado de manera transparente antes de aprobar especificaciones o TDR complejos, para conocer soluciones técnicas, precios reales y capacidad de oferta.',
+      whatProceeds:
+        'Documentar la consulta abierta a múltiples actores del mercado sin generar compromisos ni ventajas indebidas para un oferente específico.',
+      whatDoesNotProceed:
+        'Solicitar cotizaciones o especificaciones a un único proveedor para copiar su ficha técnica en el TDR.',
+      isBlocking: false,
+    },
+    {
+      ruleCode: 'SOD-SEPARACION-NCI',
+      phase: 'CONTRACTUAL',
+      procedureType: null,
+      level: 'LEGAL',
+      citation: 'Normas de Control Interno CGE (Acuerdo 004-CG-2023) NCI 401-01 y RGLOSNCP (DE 193)',
+      literalText:
+        'Las funciones de autorización, ejecución, registro y custodia deben recaer en servidores distintos. En recepción interviene el Administrador del Contrato y un técnico que no intervino en la ejecución (más Guardalmacén en bienes). En procesos ≥ USD 500.000, Financiero y Jurídico integran la Comisión Técnica con voz y sin voto.',
+      whatProceeds:
+        'Designar servidores independientes por rol en cada expediente; en entidades con menos de 3 servidores, documentar excepción motivada.',
+      whatDoesNotProceed:
+        'Acumular Administrador de Contrato y Guardalmacén, o asignar como Técnico de Recepción a quien ejecutó o fiscalizó el contrato.',
       isBlocking: true,
     },
     {
@@ -93,6 +184,20 @@ export async function runCatalogSeed(force = false): Promise<void> {
       whatDoesNotProceed:
         'Omitir o retrasar la transferencia de esta contribución, lo que genera responsabilidad administrativa, civil o penal.',
       isBlocking: true,
+    },
+    {
+      ruleCode: 'DE193-RECURRENCIA-SUBJETIVA',
+      phase: 'PRECONTRACTUAL',
+      procedureType: null,
+      level: 'LEGAL',
+      citation: 'RGLOSNCP Glosario — Definición de Recurrencia (Decreto Ejecutivo N.° 193, oct-2025)',
+      literalText:
+        'Se configura alerta de recurrencia cuando existe identidad subjetiva entre servidores públicos intervinientes y contratistas, accionistas o representantes legales en dos o más procedimientos de contratación.',
+      whatProceeds:
+        'Monitorear automáticamente la reiteración de parejas servidor interviniente / RUC adjudicado y elevar alertas preventivas a Control Interno antes de adjudicar.',
+      whatDoesNotProceed:
+        'Ignorar adjudicaciones reiteradas al mismo proveedor gestionadas por el mismo servidor sin evaluación de conflicto de interés.',
+      isBlocking: false,
     },
     {
       ruleCode: 'PAGOS-MORA-ENTIDAD',
@@ -114,7 +219,19 @@ export async function runCatalogSeed(force = false): Promise<void> {
     await db
       .insert(normativeRules)
       .values({ ...rule, normativeVersionId: version.id })
-      .onConflictDoNothing();
+      .onConflictDoUpdate({
+        target: [normativeRules.normativeVersionId, normativeRules.ruleCode],
+        set: {
+          phase: rule.phase,
+          procedureType: rule.procedureType,
+          level: rule.level,
+          citation: rule.citation,
+          literalText: rule.literalText,
+          whatProceeds: rule.whatProceeds,
+          whatDoesNotProceed: rule.whatDoesNotProceed,
+          isBlocking: rule.isBlocking,
+        },
+      });
   }
 
   // 3. Planes modulares (Bottom-Up "Mi Puesto", Institucional, Proveedor, Consultor Multi-RUC)
@@ -236,7 +353,6 @@ export async function runCatalogSeed(force = false): Promise<void> {
 
   // 4. Matriz completa de Onboarding Documental (Obligatorio vs Opcional por modo y rol)
   const onboardingMatrix: Array<typeof onboardingRequirements.$inferInsert> = [
-    // ENTIDAD MULTI-ÁREA
     {
       code: 'ENT_GEN_RESOLUCION_CPCS',
       targetMode: 'ENTITY_MULTIAREA',
@@ -304,8 +420,6 @@ export async function runCatalogSeed(force = false): Promise<void> {
       warningWhenMissing:
         'Sin certificaciones registradas, el motor SoD no podrá advertir si un operador tiene su certificación SERCOP caducada.',
     },
-
-    // MODO INDIVIDUAL "MI PUESTO" — ADMINISTRADOR DE CONTRATO
     {
       code: 'IND_ADMIN_CONTRATO_DESIGNACION',
       targetMode: 'INDIVIDUAL_SERVANT',
@@ -328,8 +442,6 @@ export async function runCatalogSeed(force = false): Promise<void> {
       warningWhenMissing:
         'Operando únicamente bajo plazos contractuales y LOSNCP/DE 193; no se aplican SLAs internos de tu entidad mientras no se carguen.',
     },
-
-    // MODO INDIVIDUAL "MI PUESTO" — ÁREA REQUIRENTE
     {
       code: 'IND_REQ_BASE_NECESIDAD',
       targetMode: 'INDIVIDUAL_SERVANT',
@@ -352,8 +464,6 @@ export async function runCatalogSeed(force = false): Promise<void> {
       warningWhenMissing:
         'El radar anti-fraccionamiento contabilizará solo los procesos registrados en tu puesto, no el acumulado total de la entidad.',
     },
-
-    // MODO INDIVIDUAL "MI PUESTO" — COMPRAS PÚBLICAS
     {
       code: 'IND_COMPRAS_CERT_SERCOP',
       targetMode: 'INDIVIDUAL_SERVANT',
@@ -376,8 +486,6 @@ export async function runCatalogSeed(force = false): Promise<void> {
       warningWhenMissing:
         'Operando con modelos base actualizados a 2025/2026 sin verificación de códigos ISO locales.',
     },
-
-    // PROVEEDOR / OFERENTE (Y CADA RUC EN CONSULTOR MULTI-RUC)
     {
       code: 'SUP_RUP_CPCS',
       targetMode: 'SUPPLIER',
@@ -442,12 +550,32 @@ export async function runCatalogSeed(force = false): Promise<void> {
       });
   }
 
-  // 5. Catálogo CPC Nivel 9 inicial
+  // 5. Catálogo CPC Nivel 9 ampliado (bienes, servicios, obras, consultoría y telecom/GEN)
   const starterCpcs: Array<typeof cpcCatalog.$inferInsert> = [
     {
       code: '321292011',
       parentCode5: '32129',
       description: 'Papel bond tamaño A4 de 75 gramos (suministros de oficina)',
+      isCatalogoElectronico: true,
+      isRestricted: false,
+      requiresDesbloqueoFlow: true,
+      isNormalized: true,
+      isConsultoria: false,
+    },
+    {
+      code: '369900011',
+      parentCode5: '36990',
+      description: 'Tóner, cartuchos de tinta y consumibles de impresión de oficina',
+      isCatalogoElectronico: true,
+      isRestricted: false,
+      requiresDesbloqueoFlow: true,
+      isNormalized: true,
+      isConsultoria: false,
+    },
+    {
+      code: '381400011',
+      parentCode5: '38140',
+      description: 'Mobiliario de oficina, escritorios modulares y sillas ergonómicas',
       isCatalogoElectronico: true,
       isRestricted: false,
       requiresDesbloqueoFlow: true,
@@ -465,9 +593,109 @@ export async function runCatalogSeed(force = false): Promise<void> {
       isConsultoria: false,
     },
     {
+      code: '452300011',
+      parentCode5: '45230',
+      description: 'Servidores de centro de datos, almacenamiento y equipamiento de red',
+      isCatalogoElectronico: false,
+      isRestricted: true,
+      requiresDesbloqueoFlow: false,
+      isNormalized: true,
+      isConsultoria: false,
+    },
+    {
+      code: '491130011',
+      parentCode5: '49113',
+      description: 'Vehículos institucionales, camionetas doble cabina y utilitarios',
+      isCatalogoElectronico: true,
+      isRestricted: true,
+      requiresDesbloqueoFlow: true,
+      isNormalized: true,
+      isConsultoria: false,
+    },
+    {
+      code: '352600011',
+      parentCode5: '35260',
+      description: 'Medicamentos esenciales e insumos farmacéuticos de uso hospitalario',
+      isCatalogoElectronico: true,
+      isRestricted: true,
+      requiresDesbloqueoFlow: true,
+      isNormalized: true,
+      isConsultoria: false,
+    },
+    {
+      code: '333100011',
+      parentCode5: '33310',
+      description: 'Combustibles y lubricantes para parque automotor y maquinaria pesada',
+      isCatalogoElectronico: false,
+      isRestricted: false,
+      requiresDesbloqueoFlow: false,
+      isNormalized: true,
+      isConsultoria: false,
+    },
+    {
+      code: '532900011',
+      parentCode5: '53290',
+      description: 'Obras de ingeniería civil, rehabilitación vial y redes de agua potable',
+      isCatalogoElectronico: false,
+      isRestricted: false,
+      requiresDesbloqueoFlow: false,
+      isNormalized: false,
+      isConsultoria: false,
+    },
+    {
+      code: '541210011',
+      parentCode5: '54121',
+      description: 'Construcción, adecuación y mantenimiento de edificaciones públicas',
+      isCatalogoElectronico: false,
+      isRestricted: false,
+      requiresDesbloqueoFlow: false,
+      isNormalized: false,
+      isConsultoria: false,
+    },
+    {
+      code: '852500011',
+      parentCode5: '85250',
+      description: 'Servicios de vigilancia y seguridad privada armada y electrónica',
+      isCatalogoElectronico: true,
+      isRestricted: false,
+      requiresDesbloqueoFlow: true,
+      isNormalized: true,
+      isConsultoria: false,
+    },
+    {
+      code: '853300011',
+      parentCode5: '85330',
+      description: 'Servicios generales de limpieza y mantenimiento de instalaciones públicas',
+      isCatalogoElectronico: true,
+      isRestricted: false,
+      requiresDesbloqueoFlow: true,
+      isNormalized: true,
+      isConsultoria: false,
+    },
+    {
       code: '871410011',
       parentCode5: '87141',
       description: 'Servicios de mantenimiento preventivo y correctivo de vehículos institucionales',
+      isCatalogoElectronico: false,
+      isRestricted: false,
+      requiresDesbloqueoFlow: false,
+      isNormalized: true,
+      isConsultoria: false,
+    },
+    {
+      code: '871590011',
+      parentCode5: '87159',
+      description: 'Mantenimiento especializado de maquinaria industrial, bombas y generadores',
+      isCatalogoElectronico: false,
+      isRestricted: false,
+      requiresDesbloqueoFlow: false,
+      isNormalized: false,
+      isConsultoria: false,
+    },
+    {
+      code: '842200011',
+      parentCode5: '84220',
+      description: 'Servicios de conectividad, enlace de datos y telecomunicaciones empresariales',
       isCatalogoElectronico: false,
       isRestricted: false,
       requiresDesbloqueoFlow: false,
@@ -485,24 +713,24 @@ export async function runCatalogSeed(force = false): Promise<void> {
       isConsultoria: true,
     },
     {
-      code: '853300011',
-      parentCode5: '85330',
-      description: 'Servicios generales de limpieza y mantenimiento de instalaciones públicas',
-      isCatalogoElectronico: true,
-      isRestricted: false,
-      requiresDesbloqueoFlow: true,
-      isNormalized: true,
-      isConsultoria: false,
-    },
-    {
-      code: '842200011',
-      parentCode5: '84220',
-      description: 'Servicios de conectividad, enlace de datos y telecomunicaciones empresariales',
+      code: '833100011',
+      parentCode5: '83310',
+      description: 'Servicios de consultoría en estudios, diseños de ingeniería y fiscalización de obras',
       isCatalogoElectronico: false,
       isRestricted: false,
       requiresDesbloqueoFlow: false,
-      isNormalized: true,
-      isConsultoria: false,
+      isNormalized: false,
+      isConsultoria: true,
+    },
+    {
+      code: '822110011',
+      parentCode5: '82211',
+      description: 'Servicios de consultoría en auditoría financiera, tributaria y control interno',
+      isCatalogoElectronico: false,
+      isRestricted: false,
+      requiresDesbloqueoFlow: false,
+      isNormalized: false,
+      isConsultoria: true,
     },
   ];
 
@@ -513,10 +741,13 @@ export async function runCatalogSeed(force = false): Promise<void> {
       .onConflictDoUpdate({
         target: cpcCatalog.code,
         set: {
+          parentCode5: cpc.parentCode5,
           description: cpc.description,
           isCatalogoElectronico: cpc.isCatalogoElectronico,
           isRestricted: cpc.isRestricted,
           requiresDesbloqueoFlow: cpc.requiresDesbloqueoFlow,
+          isNormalized: cpc.isNormalized,
+          isConsultoria: cpc.isConsultoria,
         },
       });
   }

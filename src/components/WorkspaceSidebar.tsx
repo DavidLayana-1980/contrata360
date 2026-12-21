@@ -1,4 +1,4 @@
-import { Building2, CreditCard, FileCheck2, Layers, Scale } from 'lucide-react';
+import { Building2, CreditCard, FileCheck2, Layers, Radar, Scale, ShieldCheck } from 'lucide-react';
 import { appConfig } from '../lib/config.ts';
 import {
   MODE_LABELS,
@@ -6,7 +6,7 @@ import {
   type WorkspaceBootstrap,
 } from '../types/workspace.ts';
 
-export type WorkspaceSection = 'mode' | 'onboarding' | 'plans';
+export type WorkspaceSection = 'mode' | 'onboarding' | 'normative' | 'radar' | 'plans';
 
 interface WorkspaceSidebarProps {
   data: WorkspaceBootstrap;
@@ -60,6 +60,18 @@ export function WorkspaceSidebar({
       label: 'Onboarding Documental',
       icon: FileCheck2,
       meta: `${data.onboarding.summary.requiredReady}/${data.onboarding.summary.requiredTotal} oblig.`,
+    },
+    {
+      id: 'normative',
+      label: 'Motor Normativo y CPC',
+      icon: ShieldCheck,
+      meta: '2025/26',
+    },
+    {
+      id: 'radar',
+      label: 'Radar Compras y DE 193',
+      icon: Radar,
+      meta: '$10k',
     },
     {
       id: 'plans',
