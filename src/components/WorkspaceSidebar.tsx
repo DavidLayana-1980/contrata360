@@ -1,9 +1,11 @@
 import {
   Briefcase,
   Building2,
+  ClipboardCheck,
   CreditCard,
   FileCheck2,
   FileCode2,
+  FolderArchive,
   Layers,
   Radar,
   Scale,
@@ -21,10 +23,12 @@ export type WorkspaceSection =
   | 'mode'
   | 'roles'
   | 'onboarding'
+  | 'supplier'
   | 'normative'
   | 'radar'
   | 'processes'
   | 'templates'
+  | 'audit'
   | 'plans';
 
 interface WorkspaceSidebarProps {
@@ -84,6 +88,16 @@ export function WorkspaceSidebar({
           },
         ]
       : []),
+    ...(mode === 'SUPPLIER' || mode === 'CONSULTANT_MULTI_RUC'
+      ? [
+          {
+            id: 'supplier' as const,
+            label: 'Pliegos y Bóveda',
+            icon: ClipboardCheck,
+            meta: 'Oferente',
+          },
+        ]
+      : []),
     {
       id: 'onboarding',
       label: 'Onboarding Documental',
@@ -113,6 +127,12 @@ export function WorkspaceSidebar({
       label: 'Plantillas y Antivirus',
       icon: FileCode2,
       meta: '.docx',
+    },
+    {
+      id: 'audit',
+      label: 'Auditoría CGE y Banco',
+      icon: FolderArchive,
+      meta: 'CGE',
     },
     {
       id: 'plans',

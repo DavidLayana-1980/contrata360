@@ -9,6 +9,8 @@ import { authRouter } from './src/routes/auth.ts';
 import { workspaceRouter } from './src/routes/workspace.ts';
 import { normativeRouter } from './src/routes/normative.ts';
 import { processesRouter } from './src/routes/processes.ts';
+import { supplierRouter } from './src/routes/supplier.ts';
+import { auditKnowledgeRouter } from './src/routes/audit-knowledge.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,10 +47,10 @@ async function startServer() {
     }
   });
 
-  // Rutas de Autenticación, 3 Portales, Verificación SRI y Consola Central de Roles
+  // Rutas de Autenticación, 3 Portales, SRI y Consola Central de Roles
   app.use('/api/auth', authRouter);
 
-  // Rutas del Bloque 2: Identidad, Modalidad, Planes/Permisos y Onboarding Documental
+  // Rutas del Bloque 2: Identidad, Modalidad, Planes y Onboarding Documental
   app.use('/api/workspace', workspaceRouter);
 
   // Rutas del Bloque 3: Motor Normativo Literal, Asistente CPC Nivel 9, GEN y Radar Anti-Fraccionamiento
@@ -56,6 +58,10 @@ async function startServer() {
 
   // Rutas del Bloque 4: Expedientes Multi-Área, SoD, Doble Reloj, Devoluciones y Plantillas .docx
   app.use('/api/processes', processesRouter);
+
+  // Rutas del Bloque 5: Workspace Proveedor (Pliegos/TDR y Bóveda) + Auditoría CGE y Banco de Referencias
+  app.use('/api/supplier', supplierRouter);
+  app.use('/api/audit', auditKnowledgeRouter);
 
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({

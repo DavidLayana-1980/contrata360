@@ -5,6 +5,7 @@ import {
   AuthPortalsScreen,
   type AuthSuccessContext,
 } from './components/AuthPortalsScreen.tsx';
+import { AuditKnowledgePanel } from './components/AuditKnowledgePanel.tsx';
 import { EntityRolesPanel } from './components/EntityRolesPanel.tsx';
 import { ModeAndOrgPanel } from './components/ModeAndOrgPanel.tsx';
 import { NormativeCpcPanel } from './components/NormativeCpcPanel.tsx';
@@ -12,6 +13,7 @@ import { OnboardingPanel } from './components/OnboardingPanel.tsx';
 import { PlansPanel } from './components/PlansPanel.tsx';
 import { ProcessesPanel } from './components/ProcessesPanel.tsx';
 import { RadarPanel } from './components/RadarPanel.tsx';
+import { SupplierWorkspacePanel } from './components/SupplierWorkspacePanel.tsx';
 import { TemplatesAntivirusPanel } from './components/TemplatesAntivirusPanel.tsx';
 import { WorkspaceSidebar, type WorkspaceSection } from './components/WorkspaceSidebar.tsx';
 import { appConfig } from './lib/config.ts';
@@ -32,11 +34,13 @@ import {
 const SECTION_LABELS: Record<WorkspaceSection, string> = {
   mode: 'Entorno y Modalidad',
   roles: 'Consola Central de Roles y Delegación',
+  supplier: 'Mesa de Pliegos, TDR y Bóveda del Oferente',
   onboarding: 'Onboarding Documental',
   normative: 'Motor Normativo, CPC Nivel 9 y GEN',
   radar: 'Radar Anti-Fraccionamiento y Recurrencia DE 193',
   processes: 'Expedientes Multi-Área, SoD y Doble Reloj',
   templates: 'Plantillas Institucionales (.docx) y Antivirus Normativo',
+  audit: 'Auditoría CGE y Banco de Buenas Prácticas',
   plans: 'Planes y Permisos',
 };
 
@@ -96,6 +100,7 @@ export default function App() {
     [selectedMode, selectedOrgId, selectedRole],
   );
 
+  // Suscripción a sesión local en memoria
   useEffect(() => {
     const unsub = subscribeLocalSession((session) => {
       setLocalSessionState(session);
@@ -109,6 +114,7 @@ export default function App() {
     return unsub;
   }, [firebaseUser]);
 
+  // Suscripción opcional a Firebase Auth (solo cuando Firebase tiene configuración válida)
   useEffect(() => {
     if (!auth) {
       setAuthReady(true);
@@ -126,6 +132,7 @@ export default function App() {
     return () => unsub();
   }, []);
 
+  // Carga automática cuando se autentica por Google SSO
   useEffect(() => {
     if (firebaseUser && !localSession) {
       void fetchWorkspace();
@@ -148,6 +155,8 @@ export default function App() {
       setActiveSection('roles');
     } else if (ctx.defaultMode === 'INDIVIDUAL_SERVANT') {
       setActiveSection('processes');
+    } else if (ctx.defaultMode === 'SUPPLIER' || ctx.defaultMode === 'CONSULTANT_MULTI_RUC') {
+      setActiveSection('supplier');
     } else {
       setActiveSection('onboarding');
     }
@@ -163,6 +172,13 @@ export default function App() {
     setSelectedMode(nextMode);
     setSelectedOrgId(null);
     if (activeSection === 'roles' && nextMode !== 'ENTITY_MULTIAREA') {
+      setActiveSection('mode');
+    }
+    if (
+      activeSection === 'supplier' &&
+      nextMode !== 'SUPPLIER' &&
+      nextMode !== 'CONSULTANT_MULTI_RUC'
+    ) {
       setActiveSection('mode');
     }
     void fetchWorkspace({ mode: nextMode, orgId: null });
@@ -263,6 +279,7 @@ export default function App() {
                 />
               )}
               {activeSection === 'roles' && <EntityRolesPanel data={workspace} />}
+              {activeSection === 'supplier' && <SupplierWorkspacePanel data={workspace} />}
               {activeSection === 'onboarding' && (
                 <OnboardingPanel
                   data={workspace}
@@ -285,6 +302,7 @@ export default function App() {
                 />
               )}
               {activeSection === 'templates' && <TemplatesAntivirusPanel data={workspace} />}
+              {activeSection === 'audit' && <AuditKnowledgePanel data={workspace} />}
               {activeSection === 'plans' && (
                 <PlansPanel data={workspace} onRefresh={() => fetchWorkspace()} />
               )}
