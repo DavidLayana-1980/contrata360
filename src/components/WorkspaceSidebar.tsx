@@ -6,6 +6,7 @@ import {
   FileCheck2,
   FileCode2,
   FolderArchive,
+  GitMerge,
   Layers,
   Radar,
   Scale,
@@ -22,6 +23,7 @@ import {
 export type WorkspaceSection =
   | 'mode'
   | 'roles'
+  | 'governance'
   | 'onboarding'
   | 'supplier'
   | 'normative'
@@ -122,6 +124,16 @@ export function WorkspaceSidebar({
       icon: Briefcase,
       meta: 'Doble reloj',
     },
+    ...(mode === 'ENTITY_MULTIAREA' || mode === 'INDIVIDUAL_SERVANT'
+      ? [
+          {
+            id: 'governance' as const,
+            label: 'Gobierno y LOPDP',
+            icon: GitMerge,
+            meta: 'SHA-256',
+          },
+        ]
+      : []),
     {
       id: 'templates',
       label: 'Plantillas y Antivirus',

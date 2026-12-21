@@ -145,6 +145,29 @@ export const bidDecisionEnum = pgEnum('bid_decision', [
   'NOT_AWARDED',
 ]);
 
+export const participantLifecycleEnum = pgEnum('participant_lifecycle', [
+  'ACTIVE',
+  'SUBROGATED',
+  'EXCUSED',
+  'REVOKED',
+]);
+
+export const subrogationReasonEnum = pgEnum('subrogation_reason', [
+  'VACACIONES',
+  'LICENCIA_MEDICA',
+  'DESVINCULACION',
+  'EXCUSA_CONFLICTO_INTERES',
+  'ROTACION_ADMINISTRATIVA',
+  'DELEGACION_MOTIVADA',
+]);
+
+export const federationStatusEnum = pgEnum('federation_status', [
+  'PENDING_CONSENT',
+  'APPROVED_CONSOLIDATED',
+  'REJECTED',
+  'CANCELLED',
+]);
+
 // ============================================================================
 // 1. IDENTIDAD, SESIONES REVOCABLES Y MULTI-TENANCY CONFIGURABLE POR ENTIDAD
 // ============================================================================
@@ -587,10 +610,16 @@ export const processParticipants = pgTable(
     sodExceptionApproved: boolean('sod_exception_approved').notNull().default(false),
     sodExceptionJustification: text('sod_exception_justification'),
     excuseObjectionReason: text('excuse_objection_reason'),
+    // Bloque 7: ciclo de vida del rol, origen bidireccional y cadena de subrogación
+    lifecycleStatus: participantLifecycleEnum('lifecycle_status').notNull().default('ACTIVE'),
+    assignedFromPortal: text('assigned_from_portal').notNull().default('ENTITY_CONSOLE'), // ENTITY_CONSOLE | INDIVIDUAL_SELF_CLAIM | DELEGATION_CODE | FEDERATION
+    subrogatedFromParticipantId: integer('subrogated_from_participant_id'),
     assignedAt: timestamp('assigned_at').defaultNow().notNull(),
+    endedAt: timestamp('ended_at'),
   },
   (table) => [
     uniqueIndex('uq_process_participant_role').on(table.processId, table.userId, table.areaCode),
+    index('idx_process_participant_active').on(table.processId, table.areaCode, table.lifecycleStatus),
   ],
 );
 
@@ -845,6 +874,160 @@ export const auditLogs = pgTable(
 );
 
 // ============================================================================
+// 9. BLOQUE 7: GRAFO DE ROLES, NO INJERENCIA (SHA-256), SUBROGACIÓN Y LOPDP
+// ============================================================================
+
+export const roleContextReadMatrix = pgTable(
+  'role_context_read_matrix',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }), // Null = matriz nacional base; non-null = override multi-tenant por entidad
+    readerAreaCode: areaCodeEnum('reader_area_code').notNull(),
+    sourceAreaCode: areaCodeEnum('source_area_code').notNull(),
+    canRead: boolean('can_read').notNull().default(true),
+    rationale: text('rationale').notNull().default(''),
+    updatedByUserId: integer('updated_by_user_id').references(() => users.id),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_context_read_matrix').on(
+      table.organizationId,
+      table.readerAreaCode,
+      table.sourceAreaCode,
+    ),
+    index('idx_context_matrix_org').on(table.organizationId),
+  ],
+);
+
+export const processRoleSubmissions = pgTable(
+  'process_role_submissions',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    participantId: integer('participant_id')
+      .references(() => processParticipants.id, { onDelete: 'restrict' })
+      .notNull(),
+    areaCode: areaCodeEnum('area_code').notNull(),
+    versionNumber: integer('version_number').notNull(),
+    submissionType: text('submission_type').notNull(),
+    title: text('title').notNull(),
+    contentText: text('content_text').notNull(),
+    structuredDataJson: jsonb('structured_data_json')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    attachmentName: text('attachment_name'),
+    previousSubmissionId: integer('previous_submission_id'),
+    previousHash: text('previous_hash').notNull().default('GENESIS'),
+    contentSha256: text('content_sha256').notNull(),
+    chainSha256: text('chain_sha256').notNull(),
+    submittedByUserId: integer('submitted_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    submittedByCedula: text('submitted_by_cedula'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_submission_proc_area_version').on(
+      table.processId,
+      table.areaCode,
+      table.versionNumber,
+    ),
+    index('idx_submissions_process_area').on(table.processId, table.areaCode),
+  ],
+);
+
+export const processRoleObservations = pgTable(
+  'process_role_observations',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    targetSubmissionId: integer('target_submission_id')
+      .references(() => processRoleSubmissions.id, { onDelete: 'cascade' })
+      .notNull(),
+    targetAreaCode: areaCodeEnum('target_area_code').notNull(),
+    authorUserId: integer('author_user_id')
+      .references(() => users.id)
+      .notNull(),
+    authorRoleLabel: text('author_role_label').notNull(),
+    severity: text('severity').notNull().default('RECOMMENDATION'), // INFO | RECOMMENDATION | LEGAL_ALERT
+    observationText: text('observation_text').notNull(),
+    legalCitation: text('legal_citation'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_role_obs_process').on(table.processId),
+    index('idx_role_obs_submission').on(table.targetSubmissionId),
+  ],
+);
+
+export const processRoleSubrogations = pgTable(
+  'process_role_subrogations',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    areaCode: areaCodeEnum('area_code').notNull(),
+    outgoingParticipantId: integer('outgoing_participant_id')
+      .references(() => processParticipants.id)
+      .notNull(),
+    incomingParticipantId: integer('incoming_participant_id')
+      .references(() => processParticipants.id)
+      .notNull(),
+    reasonCode: subrogationReasonEnum('reason_code').notNull(),
+    administrativeActRef: text('administrative_act_ref').notNull(),
+    justification: text('justification').notNull(),
+    handoverHash: text('handover_hash').notNull(),
+    executedByUserId: integer('executed_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_subrogations_process').on(table.processId)],
+);
+
+export const federationConsolidationRequests = pgTable(
+  'federation_consolidation_requests',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    entityRuc: text('entity_ruc').notNull(),
+    targetUserId: integer('target_user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    requestedByUserId: integer('requested_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    administrativeActRef: text('administrative_act_ref').notNull(),
+    requestMessage: text('request_message').notNull(),
+    status: federationStatusEnum('status').notNull().default('PENDING_CONSENT'),
+    decisionNote: text('decision_note'),
+    consentTextVersion: text('consent_text_version').notNull().default('LOPDP-EC-v1.0'),
+    consentReceiptHash: text('consent_receipt_hash'),
+    consentIpAddress: text('consent_ip_address'),
+    respondedAt: timestamp('responded_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_federation_org_status').on(table.organizationId, table.status),
+    index('idx_federation_target_user').on(table.targetUserId, table.status),
+    index('idx_federation_process').on(table.processId),
+  ],
+);
+
+// ============================================================================
 // RELACIONES DRIZZLE
 // ============================================================================
 
@@ -867,6 +1050,8 @@ export const organizationsRelations = relations(organizations, ({ one, many }) =
   templates: many(documentTemplates),
   vaultItems: many(supplierVaultItems),
   bidAnalyses: many(bidAnalyses),
+  contextMatrixRules: many(roleContextReadMatrix),
+  federationRequests: many(federationConsolidationRequests),
 }));
 
 export const subscriptionsRelations = relations(subscriptions, ({ one, many }) => ({
@@ -890,4 +1075,8 @@ export const processesRelations = relations(processes, ({ one, many }) => ({
   tasks: many(processTasks),
   returns: many(processReturns),
   documents: many(processDocuments),
+  roleSubmissions: many(processRoleSubmissions),
+  roleObservations: many(processRoleObservations),
+  roleSubrogations: many(processRoleSubrogations),
+  federationRequests: many(federationConsolidationRequests),
 }));

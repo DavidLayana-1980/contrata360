@@ -7,6 +7,7 @@ import {
 } from './components/AuthPortalsScreen.tsx';
 import { AuditKnowledgePanel } from './components/AuditKnowledgePanel.tsx';
 import { EntityRolesPanel } from './components/EntityRolesPanel.tsx';
+import { FederationConsentPanel } from './components/FederationConsentPanel.tsx';
 import { ModeAndOrgPanel } from './components/ModeAndOrgPanel.tsx';
 import { NormativeCpcPanel } from './components/NormativeCpcPanel.tsx';
 import { OnboardingPanel } from './components/OnboardingPanel.tsx';
@@ -36,6 +37,7 @@ import {
 const SECTION_LABELS: Record<WorkspaceSection, string> = {
   mode: 'Entorno y Modalidad',
   roles: 'Consola Central de Roles y Delegación',
+  governance: 'Gobernanza de Roles, Lectura Contextual y Consolidación LOPDP',
   supplier: 'Mesa de Pliegos, TDR y Bóveda del Oferente',
   onboarding: 'Onboarding Documental',
   normative: 'Motor Normativo, CPC Nivel 9 y GEN',
@@ -309,6 +311,12 @@ export default function App() {
               )}
               {activeSection === 'roles' && workspace.entityPortalEnabled && (
                 <EntityRolesPanel data={workspace} />
+              )}
+              {activeSection === 'governance' && (
+                <FederationConsentPanel
+                  data={workspace}
+                  onRefreshWorkspace={() => fetchWorkspace()}
+                />
               )}
               {activeSection === 'supplier' && <SupplierWorkspacePanel data={workspace} />}
               {activeSection === 'onboarding' && (

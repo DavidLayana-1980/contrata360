@@ -19,6 +19,7 @@ import { normativeRouter } from './src/routes/normative.ts';
 import { processesRouter } from './src/routes/processes.ts';
 import { supplierRouter } from './src/routes/supplier.ts';
 import { auditKnowledgeRouter } from './src/routes/audit-knowledge.ts';
+import { governanceRouter } from './src/routes/governance.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -98,6 +99,9 @@ async function startServer() {
   // Rutas de Workspace Proveedor (Pliegos/TDR y Bóveda) + Auditoría CGE y Banco de Referencias
   app.use('/api/supplier', supplierRouter);
   app.use('/api/audit', auditKnowledgeRouter);
+
+  // Rutas de Gobernanza de Roles, No Injerencia (SHA-256), Subrogación y Consolidación LOPDP
+  app.use('/api/governance', governanceRouter);
 
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({
