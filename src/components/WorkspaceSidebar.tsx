@@ -1,4 +1,14 @@
-import { Building2, CreditCard, FileCheck2, Layers, Radar, Scale, ShieldCheck } from 'lucide-react';
+import {
+  Briefcase,
+  Building2,
+  CreditCard,
+  FileCheck2,
+  FileCode2,
+  Layers,
+  Radar,
+  Scale,
+  ShieldCheck,
+} from 'lucide-react';
 import { appConfig } from '../lib/config.ts';
 import {
   MODE_LABELS,
@@ -6,7 +16,14 @@ import {
   type WorkspaceBootstrap,
 } from '../types/workspace.ts';
 
-export type WorkspaceSection = 'mode' | 'onboarding' | 'normative' | 'radar' | 'plans';
+export type WorkspaceSection =
+  | 'mode'
+  | 'onboarding'
+  | 'normative'
+  | 'radar'
+  | 'processes'
+  | 'templates'
+  | 'plans';
 
 interface WorkspaceSidebarProps {
   data: WorkspaceBootstrap;
@@ -72,6 +89,18 @@ export function WorkspaceSidebar({
       label: 'Radar Compras y DE 193',
       icon: Radar,
       meta: '$10k',
+    },
+    {
+      id: 'processes',
+      label: 'Expedientes y SoD',
+      icon: Briefcase,
+      meta: 'Doble reloj',
+    },
+    {
+      id: 'templates',
+      label: 'Plantillas y Antivirus',
+      icon: FileCode2,
+      meta: '.docx',
     },
     {
       id: 'plans',

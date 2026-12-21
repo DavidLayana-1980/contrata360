@@ -5,7 +5,9 @@ import { ModeAndOrgPanel } from './components/ModeAndOrgPanel.tsx';
 import { NormativeCpcPanel } from './components/NormativeCpcPanel.tsx';
 import { OnboardingPanel } from './components/OnboardingPanel.tsx';
 import { PlansPanel } from './components/PlansPanel.tsx';
+import { ProcessesPanel } from './components/ProcessesPanel.tsx';
 import { RadarPanel } from './components/RadarPanel.tsx';
+import { TemplatesAntivirusPanel } from './components/TemplatesAntivirusPanel.tsx';
 import { WorkspaceSidebar, type WorkspaceSection } from './components/WorkspaceSidebar.tsx';
 import { appConfig } from './lib/config.ts';
 import { auth, authFetch, logOut, signInWithGoogle } from './lib/firebase.ts';
@@ -20,6 +22,8 @@ const SECTION_LABELS: Record<WorkspaceSection, string> = {
   onboarding: 'Onboarding Documental',
   normative: 'Motor Normativo, CPC Nivel 9 y GEN',
   radar: 'Radar Anti-Fraccionamiento y Recurrencia DE 193',
+  processes: 'Expedientes Multi-Área, SoD y Doble Reloj',
+  templates: 'Plantillas Institucionales (.docx) y Antivirus Normativo',
   plans: 'Planes y Permisos',
 };
 
@@ -89,7 +93,6 @@ export default function App() {
     if (firebaseUser) {
       void fetchWorkspace();
     }
-    // Solo dispara carga inicial al autenticarse
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [firebaseUser]);
 
@@ -126,7 +129,6 @@ export default function App() {
     );
   }
 
-  // Vista no autenticada (entrada limpia, 3 zonas en header)
   if (!firebaseUser) {
     return (
       <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -302,6 +304,8 @@ export default function App() {
                 />
               )}
               {activeSection === 'radar' && <RadarPanel data={workspace} />}
+              {activeSection === 'processes' && <ProcessesPanel data={workspace} />}
+              {activeSection === 'templates' && <TemplatesAntivirusPanel data={workspace} />}
               {activeSection === 'plans' && (
                 <PlansPanel data={workspace} onRefresh={() => fetchWorkspace()} />
               )}

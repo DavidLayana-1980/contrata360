@@ -7,6 +7,7 @@ import { getOrCreateUser, getUserWithSubscriptions } from './src/db/users.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { workspaceRouter } from './src/routes/workspace.ts';
 import { normativeRouter } from './src/routes/normative.ts';
+import { processesRouter } from './src/routes/processes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -17,7 +18,7 @@ async function startServer() {
   const appName = process.env['APP_NAME'] || 'NormaPublica EC';
 
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({
@@ -48,6 +49,9 @@ async function startServer() {
 
   // Rutas del Bloque 3: Motor Normativo Literal, Asistente CPC Nivel 9, GEN y Radar Anti-Fraccionamiento
   app.use('/api/normative', normativeRouter);
+
+  // Rutas del Bloque 4: Expedientes Multi-Área, SoD, Doble Reloj, Devoluciones y Plantillas .docx
+  app.use('/api/processes', processesRouter);
 
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({
