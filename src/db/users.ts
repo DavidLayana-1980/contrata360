@@ -2,9 +2,10 @@ import { eq } from 'drizzle-orm';
 import { db } from './index.ts';
 import { plans, subscriptions, users } from './schema.ts';
 
-export async function getOrCreateUser(uid: string, email: string, fullName = '') {
+export async function getOrCreateUser(uid: string, email: string, fullName = '', cedula?: string) {
   try {
     const normalizedEmail = email.trim().toLowerCase();
+    const cleanedCedula = cedula ? cedula.replace(/\D/g, '') : undefined;
 
     const [byUid] = await db.select().from(users).where(eq(users.uid, uid)).limit(1);
     if (byUid) {
@@ -13,6 +14,9 @@ export async function getOrCreateUser(uid: string, email: string, fullName = '')
         .set({
           email: normalizedEmail || byUid.email,
           ...(fullName ? { fullName } : {}),
+          ...(cleanedCedula && cleanedCedula.length === 10 && !byUid.cedula
+            ? { cedula: cleanedCedula }
+            : {}),
           updatedAt: new Date(),
         })
         .where(eq(users.id, byUid.id))
@@ -35,6 +39,9 @@ export async function getOrCreateUser(uid: string, email: string, fullName = '')
           .set({
             ...(shouldLinkUid ? { uid } : {}),
             ...(fullName && !byEmail.fullName ? { fullName } : {}),
+            ...(cleanedCedula && cleanedCedula.length === 10 && !byEmail.cedula
+              ? { cedula: cleanedCedula }
+              : {}),
             updatedAt: new Date(),
           })
           .where(eq(users.id, byEmail.id))
@@ -49,13 +56,14 @@ export async function getOrCreateUser(uid: string, email: string, fullName = '')
         uid,
         email: normalizedEmail,
         fullName,
+        cedula: cleanedCedula && cleanedCedula.length === 10 ? cleanedCedula : null,
       })
       .returning();
 
     return inserted;
   } catch (error) {
     console.error('Database user upsert failed:', error);
-    throw new Error('No se pudo sincronizar el usuario en la base de datos.', { cause: error });
+    throw new Error('No se pudo sincronizar el usuario en el sistema.', { cause: error });
   }
 }
 
@@ -66,10 +74,12 @@ export async function getUserWithSubscriptions(uid: string) {
         id: users.id,
         uid: users.uid,
         email: users.email,
+        cedula: users.cedula,
         fullName: users.fullName,
         sercopCertNumber: users.sercopCertNumber,
         sercopCertExpiresAt: users.sercopCertExpiresAt,
         defaultMode: users.defaultMode,
+        tokenVersion: users.tokenVersion,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })

@@ -1,10 +1,11 @@
 import { adminAuth } from './firebase-admin.ts';
-import { verifyLocalSessionToken } from './local-auth.ts';
+import { verifyPersistedSession } from './local-auth.ts';
 
 export interface VerifiedIdentity {
   uid: string;
   email: string;
   name: string;
+  jti?: string;
   provider: 'firebase' | 'local' | 'oidc';
 }
 
@@ -14,19 +15,25 @@ export interface AuthAdapter {
 
 /**
  * Adaptador dual de autenticación:
- * 1. Tokens nativos de PostgreSQL (`local.<payload>.<hmac>`) para despliegues locales,
- *    Docker o institucionales sin dependencia de claves externas.
- * 2. Tokens de Firebase Auth cuando el entorno cloud dispone de configuración válida.
+ * 1. Tokens nativos revocables (`local.<payload>.<hmac>`) verificados contra la tabla `user_sessions`.
+ * 2. Tokens de acceso federado (Google SSO) cuando el entorno dispone de configuración válida.
  */
 class HybridAuthAdapter implements AuthAdapter {
   async verifyBearerToken(token: string): Promise<VerifiedIdentity> {
     if (token.startsWith('local.')) {
-      return verifyLocalSessionToken(token);
+      const verified = await verifyPersistedSession(token);
+      return {
+        uid: verified.uid,
+        email: verified.email,
+        name: verified.name,
+        jti: verified.jti,
+        provider: 'local',
+      };
     }
 
     if (!adminAuth) {
       throw new Error(
-        'El acceso con Google SSO no está configurado en este servidor. Inicia sesión con tu correo y contraseña.',
+        'El acceso con Google no está configurado en este entorno. Inicia sesión con tu correo y contraseña.',
       );
     }
 

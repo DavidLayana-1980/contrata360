@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { authAdapter, type VerifiedIdentity } from '../lib/auth-adapter.ts';
+import { extractCookieToken } from '../lib/local-auth.ts';
 
 export interface AuthRequest extends Request {
   user?: VerifiedIdentity;
@@ -11,14 +12,18 @@ export const requireAuth = async (
   next: NextFunction,
 ): Promise<void> => {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'No autorizado: falta token de sesión.' });
-    return;
+  let token: string | null = null;
+
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice('Bearer '.length).trim() || null;
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
-    res.status(401).json({ error: 'No autorizado: token vacío.' });
+    token = extractCookieToken(req);
+  }
+
+  if (!token) {
+    res.status(401).json({ error: 'No autorizado: inicia sesión para continuar.' });
     return;
   }
 
@@ -27,8 +32,8 @@ export const requireAuth = async (
     next();
     return;
   } catch (error) {
-    console.error('Error verifying bearer token:', error);
-    res.status(401).json({ error: 'No autorizado: token inválido o expirado.' });
+    console.error('Error verifying session token:', error);
+    res.status(401).json({ error: 'No autorizado: tu sesión es inválida o ha expirado.' });
     return;
   }
 };

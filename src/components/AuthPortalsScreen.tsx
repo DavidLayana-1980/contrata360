@@ -119,10 +119,16 @@ const PORTALS: PortalDefinition[] = [
 ];
 
 export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
-  const [selectedPortal, setSelectedPortal] = useState<AccessPortal>('ENTITY_CONSOLE');
+  const [entityPortalEnabled, setEntityPortalEnabled] = useState<boolean>(
+    appConfig.entityPortalEnabledDefault,
+  );
+  const [selectedPortal, setSelectedPortal] = useState<AccessPortal>(
+    appConfig.entityPortalEnabledDefault ? 'ENTITY_CONSOLE' : 'SERVANT_PROCESS',
+  );
   const [authTab, setAuthTab] = useState<'login' | 'register'>('register');
   const [serverGoogleConfigured, setServerGoogleConfigured] = useState(false);
 
+  // Datos de usuario
   const [cedula, setCedula] = useState('');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -131,6 +137,7 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
   const [cedulaLookupLoading, setCedulaLookupLoading] = useState(false);
   const [cedulaLookup, setCedulaLookup] = useState<IdLookupPayload | null>(null);
 
+  // Datos Entidad Pública
   const [entityRuc, setEntityRuc] = useState('');
   const [entityName, setEntityName] = useState('');
   const [entitySizeMode, setEntitySizeMode] = useState<'STRICT_CORPORATE' | 'SMALL_ENTITY_LT3'>(
@@ -140,10 +147,12 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
   const [entityRucLoading, setEntityRucLoading] = useState(false);
   const [entityRucLookup, setEntityRucLookup] = useState<IdLookupPayload | null>(null);
 
+  // Datos Funcionario por Proceso
   const [individualRole, setIndividualRole] = useState('ADMINISTRADOR_CONTRATO');
   const [sercopCertNumber, setSercopCertNumber] = useState('');
   const [processAccessCode, setProcessAccessCode] = useState('');
 
+  // Datos Oferente / Proveedor
   const [supplierKind, setSupplierKind] = useState<'SUPPLIER' | 'CONSULTANT'>('SUPPLIER');
   const [supplierRuc, setSupplierRuc] = useState('');
   const [supplierName, setSupplierName] = useState('');
@@ -155,11 +164,18 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
 
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/config')
+    fetch('/api/auth/config', { credentials: 'include' })
       .then((res) => res.json())
-      .then((data: { googleSsoConfigured?: boolean }) => {
-        if (active && typeof data.googleSsoConfigured === 'boolean') {
+      .then((data: { googleSsoConfigured?: boolean; entityPortalEnabled?: boolean }) => {
+        if (!active) return;
+        if (typeof data.googleSsoConfigured === 'boolean') {
           setServerGoogleConfigured(data.googleSsoConfigured);
+        }
+        if (typeof data.entityPortalEnabled === 'boolean') {
+          setEntityPortalEnabled(data.entityPortalEnabled);
+          if (!data.entityPortalEnabled) {
+            setSelectedPortal((prev) => (prev === 'ENTITY_CONSOLE' ? 'SERVANT_PROCESS' : prev));
+          }
         }
       })
       .catch(() => {
@@ -221,6 +237,7 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
     }
   };
 
+  // Disparo automático al completar 10 dígitos de cédula
   useEffect(() => {
     if (authTab !== 'register') return;
     if (cedula.length === 10) {
@@ -231,6 +248,7 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cedula, authTab]);
 
+  // Disparo automático al completar 13 dígitos de RUC de Entidad Pública
   useEffect(() => {
     if (authTab !== 'register' || selectedPortal !== 'ENTITY_CONSOLE') return;
     if (entityRuc.length === 13) {
@@ -241,6 +259,7 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entityRuc, authTab, selectedPortal]);
 
+  // Disparo automático al completar 13 dígitos de RUC de Oferente / Proveedor
   useEffect(() => {
     if (authTab !== 'register' || selectedPortal !== 'SUPPLIER_PORTAL') return;
     if (supplierRuc.length === 13) {
@@ -251,7 +270,11 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [supplierRuc, authTab, selectedPortal]);
 
-  const activePortalDef = PORTALS.find((p) => p.id === selectedPortal) ?? PORTALS[0];
+  const visiblePortals = entityPortalEnabled
+    ? PORTALS
+    : PORTALS.filter((p) => p.id !== 'ENTITY_CONSOLE');
+  const activePortalDef =
+    visiblePortals.find((p) => p.id === selectedPortal) ?? visiblePortals[0];
   const showGoogleButton = isGoogleSsoAvailable && serverGoogleConfigured;
 
   const handleSubmit = async (e: FormEvent) => {
@@ -260,11 +283,16 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
     setErrorMessage(null);
 
     try {
+      if (authTab === 'register' && cedula.replace(/\D/g, '').length !== 10) {
+        throw new Error('Ingresa tu número de cédula de identidad ecuatoriana (10 dígitos).');
+      }
+
       const endpoint = authTab === 'register' ? '/api/auth/register' : '/api/auth/login';
       const body: Record<string, unknown> =
         authTab === 'register'
           ? {
               portal: selectedPortal,
+              cedula: cedula.replace(/\D/g, ''),
               email,
               password,
               fullName,
@@ -302,7 +330,11 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
 
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'Contrata360-SPA',
+        },
         body: JSON.stringify(body),
       });
 
@@ -433,7 +465,7 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
           </div>
 
           <nav className="hidden items-center gap-6 text-sm font-medium text-slate-600 md:flex">
-            {PORTALS.map((portal) => (
+            {visiblePortals.map((portal) => (
               <button
                 key={portal.id}
                 type="button"
@@ -499,8 +531,12 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
           </p>
         </div>
 
-        <section aria-label="Tipos de acceso" className="mt-8 grid gap-4 md:grid-cols-3">
-          {PORTALS.map((portal) => {
+        {/* Selector de accesos comerciales */}
+        <section
+          aria-label="Tipos de acceso"
+          className={`mt-8 grid gap-4 ${entityPortalEnabled ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}
+        >
+          {visiblePortals.map((portal) => {
             const Icon = portal.icon;
             const isSelected = selectedPortal === portal.id;
             return (
@@ -539,6 +575,7 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
           })}
         </section>
 
+        {/* Formulario + información comercial */}
         <section className="mt-8 grid gap-8 lg:grid-cols-12">
           <div className="rounded-lg border border-slate-200 bg-white p-6 lg:col-span-7">
             <div className="border-b border-slate-200 pb-4">
@@ -590,6 +627,7 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
             )}
 
             <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
+              {/* Registro Entidad Pública: RUC primero para autocompletar */}
               {authTab === 'register' && selectedPortal === 'ENTITY_CONSOLE' && (
                 <div className="space-y-4 border-b border-slate-200 pb-5">
                   <p className="text-xs font-semibold text-slate-800">
@@ -690,6 +728,7 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
                 </div>
               )}
 
+              {/* Registro Proveedor / Oferente: RUC primero para autocompletar */}
               {authTab === 'register' && selectedPortal === 'SUPPLIER_PORTAL' && (
                 <div className="space-y-4 border-b border-slate-200 pb-5">
                   <p className="text-xs font-semibold text-slate-800">
@@ -765,20 +804,23 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
                 </div>
               )}
 
+              {/* Cédula + Nombre completo en registro */}
               {authTab === 'register' && (
                 <div className="space-y-3">
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div>
                       <label className="block text-xs font-medium text-slate-700">
-                        Cédula de identidad (opcional · autocompleta tu nombre)
+                        Cédula de identidad (obligatoria · 10 dígitos)
                       </label>
                       <div className="mt-1 flex gap-1.5">
                         <input
                           type="text"
+                          required
+                          pattern="\d{10}"
                           maxLength={10}
                           value={cedula}
                           onChange={(e) => setCedula(e.target.value.replace(/\D/g, ''))}
-                          placeholder="10 dígitos"
+                          placeholder="1710034065"
                           className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums focus:border-slate-900 focus:outline-none"
                         />
                         <button
@@ -869,6 +911,7 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
                 </div>
               </div>
 
+              {/* Campos específicos Funcionarios por Proceso */}
               {selectedPortal === 'SERVANT_PROCESS' && (
                 <div className="space-y-4 border-t border-slate-200 pt-4">
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">

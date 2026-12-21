@@ -4,13 +4,16 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Building2,
   CheckCircle2,
   Clock,
   Download,
   FileText,
   FolderPlus,
   KeyRound,
+  Loader2,
   RotateCcw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   UserPlus,
@@ -97,6 +100,9 @@ export function ProcessesPanel({
   onClearInitialProcess,
 }: ProcessesPanelProps) {
   const activeOrgId = data.activeContext.activeOrgId;
+  const activeEntityOrg = data.memberships.find(
+    (m) => m.organizationId === activeOrgId && m.type === 'ENTITY',
+  );
 
   const [list, setList] = useState<ProcessListItem[]>([]);
   const [loadingList, setLoadingList] = useState(true);
@@ -118,6 +124,13 @@ export function ProcessesPanel({
   const [bannerSuccess, setBannerSuccess] = useState<string | null>(null);
 
   // Formulario nuevo expediente
+  const [newEntityRuc, setNewEntityRuc] = useState(activeEntityOrg?.ruc ?? '');
+  const [newEntityName, setNewEntityName] = useState(activeEntityOrg?.name ?? '');
+  const [newWorkScope, setNewWorkScope] = useState<'INSTITUTIONAL_WORK' | 'PERSONAL_DRAFT'>(
+    'INSTITUTIONAL_WORK',
+  );
+  const [entityRucLoading, setEntityRucLoading] = useState(false);
+  const [entityRucNote, setEntityRucNote] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState('');
   const [newObject, setNewObject] = useState('');
   const [newProcedure, setNewProcedure] = useState('SUBASTA_INVERSA');
@@ -224,6 +237,48 @@ export function ProcessesPanel({
     }
   }, [selectedProcessId, loadDetail]);
 
+  useEffect(() => {
+    if (activeEntityOrg) {
+      setNewEntityRuc(activeEntityOrg.ruc);
+      setNewEntityName(activeEntityOrg.name);
+      setEntityRucNote(null);
+    }
+  }, [activeEntityOrg]);
+
+  const lookupEntityRuc = async (rucValue: string) => {
+    const clean = rucValue.replace(/\D/g, '');
+    if (clean.length !== 13) return;
+    setEntityRucLoading(true);
+    setEntityRucNote(null);
+    try {
+      const res = await fetch(`/api/auth/lookup-id/${clean}`, { credentials: 'include' });
+      const payload = (await res.json()) as {
+        validChecksum?: boolean;
+        legalName?: string | null;
+        message?: string;
+      };
+      if (payload.legalName) {
+        setNewEntityName(payload.legalName);
+      }
+      if (payload.message) {
+        setEntityRucNote(payload.message);
+      }
+    } catch {
+      // Permite completar el nombre manualmente si el SRI no responde
+    } finally {
+      setEntityRucLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeEntityOrg) return;
+    if (newEntityRuc.length === 13) {
+      void lookupEntityRuc(newEntityRuc);
+    } else {
+      setEntityRucNote(null);
+    }
+  }, [newEntityRuc, activeEntityOrg]);
+
   const handleRedeemProcessCode = async (e: FormEvent) => {
     e.preventDefault();
     if (!redeemCodeInput.trim()) return;
@@ -264,10 +319,18 @@ export function ProcessesPanel({
     setBannerError(null);
     setBannerSuccess(null);
     try {
+      const effectiveRuc = activeEntityOrg ? activeEntityOrg.ruc : newEntityRuc.replace(/\D/g, '');
+      if (effectiveRuc.length !== 13) {
+        throw new Error('Ingresa el RUC institucional de 13 dígitos de la entidad contratante.');
+      }
+
       const res = await authFetch('/api/processes', {
         method: 'POST',
         body: JSON.stringify({
           organizationId: activeOrgId,
+          entityRuc: effectiveRuc,
+          entityName: activeEntityOrg ? activeEntityOrg.name : newEntityName.trim() || null,
+          workScope: newWorkScope,
           title: newTitle,
           objectDescription: newObject,
           soceCode: newSoce || null,
@@ -527,6 +590,13 @@ export function ProcessesPanel({
               {p.soceCode ? ` · SOCE ${p.soceCode}` : ''} · {p.procedureLabel} · CPC {p.cpcCode} ·
               USD {p.budgetUsd.toLocaleString('es-EC', { minimumFractionDigits: 2 })}
             </p>
+            {(p.entityRuc || p.entityName) && (
+              <p className="mt-1 text-xs text-slate-500">
+                Entidad contratante: <strong className="font-medium text-slate-700">{p.entityName || 'Entidad pública'}</strong>
+                {p.entityRuc ? ` · RUC ${p.entityRuc}` : ''}
+                {p.workScope === 'PERSONAL_DRAFT' ? ' · Borrador personal' : ' · Gestión institucional'}
+              </p>
+            )}
           </div>
           <div className="text-right">
             <div>{renderClockStatus(detail.dualClock.overallStatus)}</div>
@@ -1332,7 +1402,7 @@ export function ProcessesPanel({
         </div>
       )}
 
-      {/* Canje rápido de Código de Proceso para Funcionarios por Proceso */}
+      {/* Canje rápido de Código de Proceso para Portal 2 (Mi Puesto Individual) */}
       {data.activeContext.mode === 'INDIVIDUAL_SERVANT' && (
         <form
           onSubmit={(e) => void handleRedeemProcessCode(e)}
@@ -1375,6 +1445,89 @@ export function ProcessesPanel({
           <h2 className="text-base font-semibold text-slate-900">
             Apertura de Expediente Multi-Área
           </h2>
+
+          {/* Identificación obligatoria de Entidad Contratante (RUC 13 dígitos) */}
+          {activeEntityOrg ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+              <span className="inline-flex items-center gap-2 font-medium text-slate-900">
+                <Building2 className="h-3.5 w-3.5 text-slate-600" />
+                {activeEntityOrg.name}
+              </span>
+              <span className="font-mono text-slate-600 tabular-nums">
+                RUC {activeEntityOrg.ruc}
+              </span>
+            </div>
+          ) : (
+            <div className="space-y-3 rounded-md border border-slate-200 bg-slate-50 p-3.5">
+              <p className="text-xs font-semibold text-slate-800">
+                Entidad Contratante del expediente (requerido para trazabilidad e integración futura)
+              </p>
+              <div className="grid gap-3 md:grid-cols-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    RUC de la entidad (13 dígitos)
+                  </label>
+                  <div className="mt-1 flex gap-1.5">
+                    <input
+                      type="text"
+                      required
+                      pattern="\d{13}"
+                      maxLength={13}
+                      value={newEntityRuc}
+                      onChange={(e) => setNewEntityRuc(e.target.value.replace(/\D/g, ''))}
+                      placeholder="1760003410001"
+                      className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 font-mono text-sm tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      disabled={newEntityRuc.length !== 13 || entityRucLoading}
+                      onClick={() => void lookupEntityRuc(newEntityRuc)}
+                      title="Verificar RUC en el SRI"
+                      className="inline-flex shrink-0 items-center justify-center rounded-md border border-slate-300 bg-white px-2.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                    >
+                      {entityRucLoading ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Search className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Nombre oficial de la entidad
+                  </label>
+                  <input
+                    type="text"
+                    value={newEntityName}
+                    onChange={(e) => setNewEntityName(e.target.value)}
+                    placeholder={
+                      entityRucLoading ? 'Consultando SRI…' : 'Se autocompleta con el RUC'
+                    }
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Alcance del expediente
+                  </label>
+                  <select
+                    value={newWorkScope}
+                    onChange={(e) =>
+                      setNewWorkScope(
+                        e.target.value as 'INSTITUTIONAL_WORK' | 'PERSONAL_DRAFT',
+                      )
+                    }
+                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    <option value="INSTITUTIONAL_WORK">Gestión institucional oficial</option>
+                    <option value="PERSONAL_DRAFT">Borrador / práctica personal</option>
+                  </select>
+                </div>
+              </div>
+              {entityRucNote && <p className="text-xs text-slate-600">{entityRucNote}</p>}
+            </div>
+          )}
           <div className="grid gap-4 md:grid-cols-2">
             <div>
               <label className="block text-xs font-medium text-slate-700">
@@ -1537,7 +1690,8 @@ export function ProcessesPanel({
                     <p className="font-medium text-slate-900">{item.title}</p>
                     <p className="mt-0.5 font-mono text-xs text-slate-500 tabular-nums">
                       {item.code}
-                      {item.soceCode ? ` · ${item.soceCode}` : ''} ·{' '}
+                      {item.soceCode ? ` · ${item.soceCode}` : ''}
+                      {item.entityRuc ? ` · RUC ${item.entityRuc}` : ''} ·{' '}
                       <Users className="inline h-3 w-3" /> {item.participantCount} ·{' '}
                       {item.documentCount} docs
                     </p>

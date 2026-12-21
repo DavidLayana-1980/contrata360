@@ -10,10 +10,50 @@ export interface WorkspaceUser {
   id: number;
   uid: string;
   email: string;
+  cedula: string | null;
   fullName: string;
   defaultMode: OperatingMode;
   sercopCertNumber: string | null;
   sercopCertExpiresAt: string | null;
+}
+
+export interface TenantAreaConfig {
+  areaCode: string;
+  customLabel: string;
+  enabled: boolean;
+  slaHours: number;
+}
+
+export interface TenantConfigurationRecord {
+  id?: number;
+  organizationId: number;
+  customAreasJson: TenantAreaConfig[];
+  sodPolicyOverridesJson: {
+    entitySizeMode: 'STRICT_CORPORATE' | 'SMALL_ENTITY_LT3';
+    enforceSercopCertBlocking: boolean;
+    voiceNoVoteThresholdUsd: number;
+    allowDelegatedAuthoritySignoff: boolean;
+  };
+  slaConfigOverridesJson: Record<string, number>;
+  internalNormativeSummary: string;
+  internalNormativeConfigJson: Record<string, unknown>;
+  brandingConfigJson: {
+    displayName: string;
+    shortCode: string;
+    primaryColor: string;
+    accentColor: string;
+    logoUrl: string | null;
+    documentHeaderTitle: string;
+    documentFooterText: string;
+  };
+  featureFlagsJson: {
+    enableGenGovernance: boolean;
+    enableInternalPolicyModule: boolean;
+    enableFailureAnalytics: boolean;
+    enableFederatedConsolidation: boolean;
+    enableCustomWorkflowSteps: boolean;
+  };
+  updatedAt: string;
 }
 
 export interface OrganizationMembership {
@@ -95,12 +135,14 @@ export interface CapabilityGate {
 }
 
 export interface WorkspaceBootstrap {
+  entityPortalEnabled: boolean;
   user: WorkspaceUser;
   activeContext: {
     mode: OperatingMode;
     activeOrgId: number | null;
     activeRoleScope: string | null;
   };
+  tenantConfig: TenantConfigurationRecord | null;
   memberships: OrganizationMembership[];
   clientRucs: ConsultantClientRuc[];
   plans: PlanRecord[];

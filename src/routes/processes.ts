@@ -45,6 +45,7 @@ import {
   runNormativeAntivirus,
   STANDARD_TEMPLATE_VARIABLES,
 } from '../services/template-antivirus.ts';
+import { inspectEcuadorIdStructure } from '../services/ecuador-id-lookup.ts';
 
 export const processesRouter = Router();
 
@@ -191,7 +192,7 @@ async function resolveAndAuthorizeProcess(processId: number, dbUserId: number) {
     if (access.allowed) {
       return { proc, allowed: true, isOrgAdmin: access.isOrgAdmin };
     }
-    // Acceso acotado exclusivamente al expediente asignado vía participación/código
+    // Portal 2: acceso acotado exclusivamente al expediente asignado vía participación/código
     const [participant] = await db
       .select({ id: processParticipants.id })
       .from(processParticipants)
@@ -507,6 +508,10 @@ processesRouter.get('/', requireAuth, async (req: AuthRequest, res) => {
       return {
         id: proc.id,
         organizationId: proc.organizationId,
+        entityRuc: proc.entityRuc,
+        entityName: proc.entityName,
+        workScope: proc.workScope,
+        originMode: proc.originMode,
         code: proc.code,
         soceCode: proc.soceCode,
         title: proc.title,
@@ -541,6 +546,14 @@ processesRouter.get('/', requireAuth, async (req: AuthRequest, res) => {
 
 const createProcessSchema = z.object({
   organizationId: z.number().int().positive().nullable().optional(),
+  entityRuc: z
+    .string()
+    .trim()
+    .regex(/^\d{13}$/, 'El RUC de la entidad contratante debe tener exactamente 13 dígitos.')
+    .nullable()
+    .optional(),
+  entityName: z.string().trim().max(180).nullable().optional(),
+  workScope: z.enum(['INSTITUTIONAL_WORK', 'PERSONAL_DRAFT']).default('INSTITUTIONAL_WORK'),
   title: z.string().trim().min(5).max(200),
   objectDescription: z.string().trim().min(5).max(2000),
   soceCode: z.string().trim().max(60).nullable().optional(),
@@ -585,6 +598,41 @@ processesRouter.post('/', requireAuth, async (req: AuthRequest, res) => {
       orgRecord = org ?? null;
     }
 
+    // Identificación institucional obligatoria (llave del puente bidireccional por RUC)
+    let resolvedEntityRuc: string | null = null;
+    let resolvedEntityName: string | null = null;
+
+    if (orgRecord && orgRecord.type === 'ENTITY') {
+      resolvedEntityRuc = orgRecord.ruc;
+      resolvedEntityName = orgRecord.name;
+    } else {
+      const candidateRuc = (input.entityRuc ?? '').trim();
+      if (!candidateRuc) {
+        res.status(400).json({
+          error:
+            'Ingresa el RUC de 13 dígitos de la entidad contratante para abrir el expediente y mantener trazabilidad institucional.',
+        });
+        return;
+      }
+      const rucInspection = inspectEcuadorIdStructure(candidateRuc);
+      if (
+        !rucInspection.validFormat ||
+        !rucInspection.validChecksum ||
+        rucInspection.idType !== 'RUC'
+      ) {
+        res.status(400).json({
+          error:
+            'El RUC de la entidad contratante no supera la validación oficial de 13 dígitos.',
+        });
+        return;
+      }
+      resolvedEntityRuc = candidateRuc;
+      resolvedEntityName = input.entityName?.trim() || null;
+    }
+
+    const originMode =
+      orgRecord && orgRecord.type === 'ENTITY' ? 'ENTITY_DIRECT' : 'INDIVIDUAL_DIRECT';
+
     // Validación dura de GEN si intenta abrir proceso bajo Giro Específico de Negocio
     if (input.isGenProcess || input.procedureType === 'GIRO_ESPECIFICO_NEGOCIO') {
       const genCheck = await evaluateGenEligibility(input.organizationId ?? null, input.cpcCode);
@@ -613,62 +661,69 @@ processesRouter.post('/', requireAuth, async (req: AuthRequest, res) => {
     const firstTask = taskSeeds[0];
     const lastTask = taskSeeds[taskSeeds.length - 1];
 
-    const [created] = await db
-      .insert(processes)
-      .values({
-        organizationId: input.organizationId ?? null,
-        ownerUserId: dbUser.id,
-        code: procCode,
-        soceCode: input.soceCode || null,
-        title: input.title,
-        objectDescription: input.objectDescription,
-        procedureType: input.procedureType,
-        normativeVersionId: currentVersion.id,
-        cpcCode: input.cpcCode,
-        cpcJustification: input.cpcJustification,
-        budgetUsd: input.budgetUsd.toFixed(2),
-        fiscalYear: input.fiscalYear,
-        currentPhase: firstTask ? firstTask.phase : 'PREPARATORIA',
-        currentAreaCode: firstTask ? firstTask.areaCode : 'REQUIRENTE',
-        isGenProcess: input.isGenProcess || input.procedureType === 'GIRO_ESPECIFICO_NEGOCIO',
-        awardedSupplierRuc: input.awardedSupplierRuc || null,
-        awardedSupplierName: input.awardedSupplierName || null,
-        legalDueAt: lastTask ? lastTask.legalDueAt : null,
-        internalSlaDueAt: firstTask ? firstTask.slaDueAt : null,
-        requiresSercop04Retention: input.budgetUsd >= SERCOP_04_RETENTION_THRESHOLD_USD,
-        status: 'ACTIVE',
-      })
-      .returning();
+    const created = await db.transaction(async (tx) => {
+      const [insertedProc] = await tx
+        .insert(processes)
+        .values({
+          organizationId: input.organizationId ?? null,
+          ownerUserId: dbUser.id,
+          entityRuc: resolvedEntityRuc,
+          entityName: resolvedEntityName,
+          workScope: input.workScope,
+          originMode,
+          code: procCode,
+          soceCode: input.soceCode || null,
+          title: input.title,
+          objectDescription: input.objectDescription,
+          procedureType: input.procedureType,
+          normativeVersionId: currentVersion.id,
+          cpcCode: input.cpcCode,
+          cpcJustification: input.cpcJustification,
+          budgetUsd: input.budgetUsd.toFixed(2),
+          fiscalYear: input.fiscalYear,
+          currentPhase: firstTask ? firstTask.phase : 'PREPARATORIA',
+          currentAreaCode: firstTask ? firstTask.areaCode : 'REQUIRENTE',
+          isGenProcess: input.isGenProcess || input.procedureType === 'GIRO_ESPECIFICO_NEGOCIO',
+          awardedSupplierRuc: input.awardedSupplierRuc || null,
+          awardedSupplierName: input.awardedSupplierName || null,
+          legalDueAt: lastTask ? lastTask.legalDueAt : null,
+          internalSlaDueAt: firstTask ? firstTask.slaDueAt : null,
+          requiresSercop04Retention: input.budgetUsd >= SERCOP_04_RETENTION_THRESHOLD_USD,
+          status: 'ACTIVE',
+        })
+        .returning();
 
-    if (taskSeeds.length > 0) {
-      await db.insert(processTasks).values(
-        taskSeeds.map((t, index) => ({
-          processId: created.id,
-          phase: t.phase,
-          areaCode: t.areaCode,
-          title: t.title,
-          parallelGroup: t.parallelGroup,
-          sequenceOrder: t.sequenceOrder,
-          status: t.status,
-          assignedUserId: index === 0 ? dbUser.id : null,
-          enteredAt: t.enteredAt,
-          slaDueAt: t.slaDueAt,
-          legalDueAt: t.legalDueAt,
-        })),
-      );
-    }
+      if (taskSeeds.length > 0) {
+        await tx.insert(processTasks).values(
+          taskSeeds.map((t, index) => ({
+            processId: insertedProc.id,
+            phase: t.phase,
+            areaCode: t.areaCode,
+            title: t.title,
+            parallelGroup: t.parallelGroup,
+            sequenceOrder: t.sequenceOrder,
+            status: t.status,
+            assignedUserId: index === 0 ? dbUser.id : null,
+            enteredAt: t.enteredAt,
+            slaDueAt: t.slaDueAt,
+            legalDueAt: t.legalDueAt,
+          })),
+        );
+      }
 
-    // Registra al creador como responsable inicial de Área Requirente
-    await db
-      .insert(processParticipants)
-      .values({
-        processId: created.id,
-        userId: dbUser.id,
-        areaCode: 'REQUIRENTE',
-        processRole: 'Responsable de Área Requirente (Apertura)',
-        hasVote: true,
-      })
-      .onConflictDoNothing();
+      await tx
+        .insert(processParticipants)
+        .values({
+          processId: insertedProc.id,
+          userId: dbUser.id,
+          areaCode: 'REQUIRENTE',
+          processRole: 'Responsable de Área Requirente (Apertura)',
+          hasVote: true,
+        })
+        .onConflictDoNothing();
+
+      return insertedProc;
+    });
 
     await recordAuditEvent({
       organizationId: created.organizationId,
@@ -680,6 +735,9 @@ processesRouter.post('/', requireAuth, async (req: AuthRequest, res) => {
       entityId: String(created.id),
       details: {
         code: created.code,
+        entityRuc: created.entityRuc,
+        workScope: created.workScope,
+        originMode: created.originMode,
         procedureType: created.procedureType,
         cpcCode: created.cpcCode,
         budgetUsd: input.budgetUsd,
@@ -890,6 +948,10 @@ processesRouter.get('/:id', requireAuth, async (req: AuthRequest, res) => {
       process: {
         id: proc.id,
         organizationId: proc.organizationId,
+        entityRuc: proc.entityRuc,
+        entityName: proc.entityName,
+        workScope: proc.workScope,
+        originMode: proc.originMode,
         code: proc.code,
         soceCode: proc.soceCode,
         title: proc.title,
@@ -1269,79 +1331,82 @@ processesRouter.patch('/:id/tasks/:taskId', requireAuth, async (req: AuthRequest
       updatedFields.completedAt = now;
     }
 
-    await db.update(processTasks).set(updatedFields).where(eq(processTasks.id, taskId));
+    const { unlockedTaskIds, latestTasks } = await db.transaction(async (tx) => {
+      await tx.update(processTasks).set(updatedFields).where(eq(processTasks.id, taskId));
 
-    // Handoff automático: si se completó el hito (y todo su grupo paralelo si aplica), activa el siguiente carril
-    const refreshedTasks = allTasks.map((t) =>
-      t.id === taskId
-        ? {
-            ...t,
-            status: nextStatus,
-            completedAt: nextStatus === 'COMPLETED' ? now : t.completedAt,
-          }
-        : t,
-    );
+      const refreshedTasks = allTasks.map((t) =>
+        t.id === taskId
+          ? {
+              ...t,
+              status: nextStatus,
+              completedAt: nextStatus === 'COMPLETED' ? now : t.completedAt,
+            }
+          : t,
+      );
 
-    const unlockedTaskIds: number[] = [];
+      const unlockedIds: number[] = [];
 
-    if (nextStatus === 'COMPLETED') {
-      const sameGroupComplete = targetTask.parallelGroup
-        ? refreshedTasks
-            .filter((t) => t.parallelGroup === targetTask.parallelGroup)
-            .every((t) => t.status === 'COMPLETED')
-        : true;
+      if (nextStatus === 'COMPLETED') {
+        const sameGroupComplete = targetTask.parallelGroup
+          ? refreshedTasks
+              .filter((t) => t.parallelGroup === targetTask.parallelGroup)
+              .every((t) => t.status === 'COMPLETED')
+          : true;
 
-      if (sameGroupComplete) {
-        const nextPending = refreshedTasks.find(
-          (t) => t.sequenceOrder > targetTask.sequenceOrder && t.status === 'PENDING',
-        );
-        if (nextPending) {
-          const toActivate = nextPending.parallelGroup
-            ? refreshedTasks.filter(
-                (t) =>
-                  t.parallelGroup === nextPending.parallelGroup && t.status === 'PENDING',
-              )
-            : [nextPending];
+        if (sameGroupComplete) {
+          const nextPending = refreshedTasks.find(
+            (t) => t.sequenceOrder > targetTask.sequenceOrder && t.status === 'PENDING',
+          );
+          if (nextPending) {
+            const toActivate = nextPending.parallelGroup
+              ? refreshedTasks.filter(
+                  (t) =>
+                    t.parallelGroup === nextPending.parallelGroup && t.status === 'PENDING',
+                )
+              : [nextPending];
 
-          for (const activate of toActivate) {
-            const areaHours = slaMap[activate.areaCode] ?? 24;
-            const due = addBusinessHours(now, areaHours, holidays);
-            await db
-              .update(processTasks)
-              .set({
-                status: 'IN_PROGRESS',
-                enteredAt: now,
-                slaDueAt: due,
-              })
-              .where(eq(processTasks.id, activate.id));
-            unlockedTaskIds.push(activate.id);
+            for (const activate of toActivate) {
+              const areaHours = slaMap[activate.areaCode] ?? 24;
+              const due = addBusinessHours(now, areaHours, holidays);
+              await tx
+                .update(processTasks)
+                .set({
+                  status: 'IN_PROGRESS',
+                  enteredAt: now,
+                  slaDueAt: due,
+                })
+                .where(eq(processTasks.id, activate.id));
+              unlockedIds.push(activate.id);
+            }
           }
         }
       }
-    }
 
-    // Recalcular fase, área actual y estado global del expediente
-    const latestTasks = await db
-      .select()
-      .from(processTasks)
-      .where(eq(processTasks.processId, proc.id))
-      .orderBy(asc(processTasks.sequenceOrder));
+      const freshTasks = await tx
+        .select()
+        .from(processTasks)
+        .where(eq(processTasks.processId, proc.id))
+        .orderBy(asc(processTasks.sequenceOrder));
 
-    const activeTask =
-      latestTasks.find((t) => t.status === 'IN_PROGRESS' || t.status === 'RETURNED') ??
-      latestTasks[latestTasks.length - 1];
-    const allCompleted = latestTasks.length > 0 && latestTasks.every((t) => t.status === 'COMPLETED');
+      const activeTask =
+        freshTasks.find((t) => t.status === 'IN_PROGRESS' || t.status === 'RETURNED') ??
+        freshTasks[freshTasks.length - 1];
+      const allCompleted =
+        freshTasks.length > 0 && freshTasks.every((t) => t.status === 'COMPLETED');
 
-    await db
-      .update(processes)
-      .set({
-        currentPhase: activeTask ? activeTask.phase : proc.currentPhase,
-        currentAreaCode: activeTask ? activeTask.areaCode : proc.currentAreaCode,
-        internalSlaDueAt: activeTask?.slaDueAt ?? null,
-        status: allCompleted ? 'COMPLETED' : 'ACTIVE',
-        updatedAt: now,
-      })
-      .where(eq(processes.id, proc.id));
+      await tx
+        .update(processes)
+        .set({
+          currentPhase: activeTask ? activeTask.phase : proc.currentPhase,
+          currentAreaCode: activeTask ? activeTask.areaCode : proc.currentAreaCode,
+          internalSlaDueAt: activeTask?.slaDueAt ?? null,
+          status: allCompleted ? 'COMPLETED' : 'ACTIVE',
+          updatedAt: now,
+        })
+        .where(eq(processes.id, proc.id));
+
+      return { unlockedTaskIds: unlockedIds, latestTasks: freshTasks };
+    });
 
     await recordAuditEvent({
       organizationId: proc.organizationId,
@@ -1458,43 +1523,46 @@ processesRouter.post('/:id/returns', requireAuth, async (req: AuthRequest, res) 
         ? Math.max(input.extraHoursAdded, 4) // Mínimo 4h estimadas si es fricción de política interna sin valor
         : input.extraHoursAdded;
 
-    const [createdReturn] = await db
-      .insert(processReturns)
-      .values({
-        processId: proc.id,
-        taskId: input.taskId ?? null,
-        fromAreaCode: input.fromAreaCode,
-        toAreaCode: input.toAreaCode,
-        returnedByUserId: dbUser.id,
-        category: input.category,
-        normativeRuleId: verifiedRuleId,
-        observedField: input.observedField,
-        reason: input.reason,
-        requiredFix: input.requiredFix,
-        extraHoursAdded: extraHours.toFixed(2),
-      })
-      .returning();
-
-    // Si es POLÍTICA INTERNA: suma costo de fricción en horas y NUNCA bloquea legalmente el hito (solo marca RETURNED)
-    if (input.category === 'INTERNAL_POLICY') {
-      const nextTotalExtra = Number(proc.internalPolicyExtraHours) + extraHours;
-      await db
-        .update(processes)
-        .set({
-          internalPolicyExtraHours: nextTotalExtra.toFixed(2),
-          updatedAt: new Date(),
+    const createdReturn = await db.transaction(async (tx) => {
+      const [ret] = await tx
+        .insert(processReturns)
+        .values({
+          processId: proc.id,
+          taskId: input.taskId ?? null,
+          fromAreaCode: input.fromAreaCode,
+          toAreaCode: input.toAreaCode,
+          returnedByUserId: dbUser.id,
+          category: input.category,
+          normativeRuleId: verifiedRuleId,
+          observedField: input.observedField,
+          reason: input.reason,
+          requiredFix: input.requiredFix,
+          extraHoursAdded: extraHours.toFixed(2),
         })
-        .where(eq(processes.id, proc.id));
-    }
+        .returning();
 
-    if (input.taskId) {
-      await db
-        .update(processTasks)
-        .set({
-          status: input.category === 'LEGAL' ? 'BLOCKED' : 'RETURNED',
-        })
-        .where(and(eq(processTasks.id, input.taskId), eq(processTasks.processId, proc.id)));
-    }
+      if (input.category === 'INTERNAL_POLICY') {
+        const nextTotalExtra = Number(proc.internalPolicyExtraHours) + extraHours;
+        await tx
+          .update(processes)
+          .set({
+            internalPolicyExtraHours: nextTotalExtra.toFixed(2),
+            updatedAt: new Date(),
+          })
+          .where(eq(processes.id, proc.id));
+      }
+
+      if (input.taskId) {
+        await tx
+          .update(processTasks)
+          .set({
+            status: input.category === 'LEGAL' ? 'BLOCKED' : 'RETURNED',
+          })
+          .where(and(eq(processTasks.id, input.taskId), eq(processTasks.processId, proc.id)));
+      }
+
+      return ret;
+    });
 
     await recordAuditEvent({
       organizationId: proc.organizationId,
@@ -1557,17 +1625,19 @@ processesRouter.patch(
       }
 
       const now = new Date();
-      await db
-        .update(processReturns)
-        .set({ resolvedAt: now })
-        .where(eq(processReturns.id, returnId));
+      await db.transaction(async (tx) => {
+        await tx
+          .update(processReturns)
+          .set({ resolvedAt: now })
+          .where(eq(processReturns.id, returnId));
 
-      if (ret.taskId) {
-        await db
-          .update(processTasks)
-          .set({ status: 'IN_PROGRESS' })
-          .where(and(eq(processTasks.id, ret.taskId), eq(processTasks.processId, proc.id)));
-      }
+        if (ret.taskId) {
+          await tx
+            .update(processTasks)
+            .set({ status: 'IN_PROGRESS' })
+            .where(and(eq(processTasks.id, ret.taskId), eq(processTasks.processId, proc.id)));
+        }
+      });
 
       await recordAuditEvent({
         organizationId: proc.organizationId,
@@ -1671,8 +1741,8 @@ processesRouter.post('/:id/generate-doc', requireAuth, async (req: AuthRequest, 
       cpc_justification: proc.cpcJustification || 'Según ficha técnica del área requirente.',
       budget_usd: `USD ${budgetNumber.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
       fiscal_year: String(proc.fiscalYear),
-      organization_name: org?.name || 'Servidor Público Individual (Mi Puesto)',
-      organization_ruc: org?.ruc || 'N/A',
+      organization_name: org?.name || proc.entityName || 'Servidor Público Individual (Mi Puesto)',
+      organization_ruc: org?.ruc || proc.entityRuc || 'N/A',
       current_phase: proc.currentPhase,
       current_area: AREA_LABELS[proc.currentAreaCode] || proc.currentAreaCode,
       awarded_supplier_name: proc.awardedSupplierName || 'Por adjudicar',

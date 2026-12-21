@@ -78,7 +78,7 @@ export function WorkspaceSidebar({
       icon: Building2,
       meta: MODE_LABELS[mode],
     },
-    ...(mode === 'ENTITY_MULTIAREA'
+    ...(data.entityPortalEnabled && mode === 'ENTITY_MULTIAREA'
       ? [
           {
             id: 'roles' as const,
@@ -166,7 +166,9 @@ export function WorkspaceSidebar({
           onChange={(e) => onChangeMode(e.target.value as OperatingMode)}
           className="mt-1.5 w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm font-medium text-slate-900 focus:border-slate-900 focus:outline-none"
         >
-          <option value="ENTITY_MULTIAREA">Entidad Multi-Área</option>
+          {data.entityPortalEnabled && (
+            <option value="ENTITY_MULTIAREA">Entidad Multi-Área</option>
+          )}
           <option value="INDIVIDUAL_SERVANT">Mi Puesto Individual</option>
           <option value="SUPPLIER">Proveedor / Oferente</option>
           <option value="CONSULTANT_MULTI_RUC">Consultor Multi-RUC</option>

@@ -12,11 +12,18 @@ import {
   organizations,
   plans,
   subscriptions,
+  tenantConfigurations,
   users,
+  type TenantAreaConfigItem,
+  type TenantBrandingConfig,
+  type TenantFeatureFlags,
+  type TenantSodOverrides,
 } from '../db/schema.ts';
 import { getOrCreateUser } from '../db/users.ts';
+import { isEntityPortalEnabledServer } from '../lib/config.ts';
 import { storageAdapter } from '../lib/storage-adapter.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { inspectEcuadorIdStructure } from '../services/ecuador-id-lookup.ts';
 import {
   assertUserCanAccessOrg,
   evaluateOnboardingForContext,
@@ -58,6 +65,12 @@ const areaCodeSchema = z.enum([
 
 const updateProfileSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
+  cedula: z
+    .string()
+    .trim()
+    .transform((v) => v.replace(/\D/g, ''))
+    .refine((v) => v === '' || /^\d{10}$/.test(v), 'La cédula debe tener 10 dígitos.')
+    .optional(),
   defaultMode: operatingModeSchema.optional(),
   sercopCertNumber: z.string().trim().max(60).nullable().optional(),
   sercopCertExpiresAt: z.string().datetime().nullable().optional(),
@@ -81,6 +94,59 @@ const updateOrgSettingsSchema = z.object({
   genAllowedCpcs: z.array(z.string().regex(/^\d{5,9}$/)).max(200).optional(),
 });
 
+const tenantConfigUpdateSchema = z.object({
+  customAreasJson: z
+    .array(
+      z.object({
+        areaCode: z.string().trim().min(2).max(60),
+        customLabel: z.string().trim().min(2).max(100),
+        enabled: z.boolean(),
+        slaHours: z.number().int().min(4).max(720),
+      }),
+    )
+    .max(30)
+    .optional(),
+  sodPolicyOverridesJson: z
+    .object({
+      entitySizeMode: z.enum(['STRICT_CORPORATE', 'SMALL_ENTITY_LT3']),
+      enforceSercopCertBlocking: z.boolean(),
+      voiceNoVoteThresholdUsd: z.number().min(100_000).max(5_000_000),
+      allowDelegatedAuthoritySignoff: z.boolean(),
+    })
+    .optional(),
+  slaConfigOverridesJson: z.record(z.string(), z.number().int().min(4).max(720)).optional(),
+  internalNormativeSummary: z.string().trim().max(4000).optional(),
+  internalNormativeConfigJson: z.record(z.string(), z.unknown()).optional(),
+  brandingConfigJson: z
+    .object({
+      displayName: z.string().trim().max(160),
+      shortCode: z.string().trim().max(24),
+      primaryColor: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Color hexadecimal inválido.'),
+      accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Color hexadecimal inválido.'),
+      logoUrl: z
+        .string()
+        .trim()
+        .max(500)
+        .refine(
+          (val) => !val || val.startsWith('https://') || val.startsWith('/'),
+          'La URL del logotipo debe iniciar con https:// o ruta local.',
+        )
+        .nullable(),
+      documentHeaderTitle: z.string().trim().max(160),
+      documentFooterText: z.string().trim().max(240),
+    })
+    .optional(),
+  featureFlagsJson: z
+    .object({
+      enableGenGovernance: z.boolean(),
+      enableInternalPolicyModule: z.boolean(),
+      enableFailureAnalytics: z.boolean(),
+      enableFederatedConsolidation: z.boolean(),
+      enableCustomWorkflowSteps: z.boolean(),
+    })
+    .optional(),
+});
+
 const activatePlanSchema = z.object({
   planCode: z.string().trim().min(2).max(60),
   ownerType: z.enum(['USER', 'ORGANIZATION']),
@@ -92,17 +158,65 @@ const upsertOnboardingDocSchema = z.object({
   organizationId: z.number().int().positive().optional(),
   status: z.enum(['VALID', 'MISSING', 'NOT_APPLICABLE']),
   fileName: z.string().trim().max(180).nullable().optional(),
-  fileBase64: z.string().max(2_800_000).nullable().optional(), // ~2MB máximo
+  fileBase64: z.string().max(2_800_000).nullable().optional(),
   issuedAt: z.string().datetime().nullable().optional(),
   expiresAt: z.string().datetime().nullable().optional(),
   metadataJson: z.record(z.string(), z.unknown()).optional(),
 });
+
+function buildDefaultTenantConfig(org: {
+  id: number;
+  name: string;
+  ruc: string;
+  entitySizeMode: 'STRICT_CORPORATE' | 'SMALL_ENTITY_LT3';
+  internalSlaConfig: Record<string, number>;
+}): {
+  organizationId: number;
+  customAreasJson: TenantAreaConfigItem[];
+  sodPolicyOverridesJson: TenantSodOverrides;
+  slaConfigOverridesJson: Record<string, number>;
+  internalNormativeSummary: string;
+  internalNormativeConfigJson: Record<string, unknown>;
+  brandingConfigJson: TenantBrandingConfig;
+  featureFlagsJson: TenantFeatureFlags;
+} {
+  return {
+    organizationId: org.id,
+    customAreasJson: [],
+    sodPolicyOverridesJson: {
+      entitySizeMode: org.entitySizeMode,
+      enforceSercopCertBlocking: false,
+      voiceNoVoteThresholdUsd: 500000,
+      allowDelegatedAuthoritySignoff: true,
+    },
+    slaConfigOverridesJson: org.internalSlaConfig ?? {},
+    internalNormativeSummary: '',
+    internalNormativeConfigJson: {},
+    brandingConfigJson: {
+      displayName: org.name,
+      shortCode: org.ruc.slice(-4),
+      primaryColor: '#0f172a',
+      accentColor: '#0284c7',
+      logoUrl: null,
+      documentHeaderTitle: org.name,
+      documentFooterText: `RUC ${org.ruc} · Gestión de Contratación Pública`,
+    },
+    featureFlagsJson: {
+      enableGenGovernance: true,
+      enableInternalPolicyModule: true,
+      enableFailureAnalytics: true,
+      enableFederatedConsolidation: true,
+      enableCustomWorkflowSteps: true,
+    },
+  };
+}
 
 // GET /api/workspace/bootstrap
 workspaceRouter.get('/bootstrap', async (req: AuthRequest, res) => {
   try {
     await ensureCatalogSeeded();
 
+    const entityPortalEnabled = isEntityPortalEnabledServer();
     const identity = req.user!;
     const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
 
@@ -110,7 +224,10 @@ workspaceRouter.get('/bootstrap', async (req: AuthRequest, res) => {
     const availablePlans = await db.select().from(plans).where(eq(plans.isActive, true));
 
     const requestedMode = operatingModeSchema.safeParse(req.query['mode']);
-    const mode: OperatingMode = requestedMode.success ? requestedMode.data : dbUser.defaultMode;
+    let mode: OperatingMode = requestedMode.success ? requestedMode.data : dbUser.defaultMode;
+    if (!entityPortalEnabled && mode === 'ENTITY_MULTIAREA') {
+      mode = 'INDIVIDUAL_SERVANT';
+    }
 
     const requestedOrgIdRaw = req.query['orgId'];
     let activeOrgId: number | null =
@@ -135,10 +252,9 @@ workspaceRouter.get('/bootstrap', async (req: AuthRequest, res) => {
       }
     }
 
-    // Para Consultor Multi-RUC, la suscripción reside en la org Consultor o en el usuario
     const subscriptionOrgId =
       mode === 'CONSULTANT_MULTI_RUC'
-        ? memberships.find((m) => m.type === 'CONSULTANT')?.organizationId ?? activeOrgId
+        ? (memberships.find((m) => m.type === 'CONSULTANT')?.organizationId ?? activeOrgId)
         : activeOrgId;
 
     const { activeSubscriptions, resolvedEntitlements } = await resolveEntitlements(
@@ -156,11 +272,41 @@ workspaceRouter.get('/bootstrap', async (req: AuthRequest, res) => {
       activeOrgId,
     });
 
+    // Cargar configuración multi-tenant si la organización activa es una Entidad
+    let tenantConfig = null;
+    if (activeOrgId) {
+      const [orgRow] = await db
+        .select()
+        .from(organizations)
+        .where(eq(organizations.id, activeOrgId))
+        .limit(1);
+
+      if (orgRow && orgRow.type === 'ENTITY') {
+        const [existingCfg] = await db
+          .select()
+          .from(tenantConfigurations)
+          .where(eq(tenantConfigurations.organizationId, orgRow.id))
+          .limit(1);
+
+        tenantConfig = existingCfg
+          ? {
+              ...existingCfg,
+              updatedAt: existingCfg.updatedAt.toISOString(),
+            }
+          : {
+              ...buildDefaultTenantConfig(orgRow),
+              updatedAt: orgRow.updatedAt.toISOString(),
+            };
+      }
+    }
+
     res.json({
+      entityPortalEnabled,
       user: {
         id: dbUser.id,
         uid: dbUser.uid,
         email: dbUser.email,
+        cedula: dbUser.cedula,
         fullName: dbUser.fullName,
         defaultMode: dbUser.defaultMode,
         sercopCertNumber: dbUser.sercopCertNumber,
@@ -171,6 +317,7 @@ workspaceRouter.get('/bootstrap', async (req: AuthRequest, res) => {
         activeOrgId,
         activeRoleScope: mode === 'INDIVIDUAL_SERVANT' ? activeRoleScope : null,
       },
+      tenantConfig,
       memberships,
       clientRucs,
       plans: availablePlans,
@@ -184,22 +331,223 @@ workspaceRouter.get('/bootstrap', async (req: AuthRequest, res) => {
   }
 });
 
+// GET /api/workspace/tenant-config/:orgId
+workspaceRouter.get('/tenant-config/:orgId', async (req: AuthRequest, res) => {
+  try {
+    const orgId = Number(req.params['orgId']);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: 'Identificador de entidad inválido.' });
+      return;
+    }
+
+    const dbUser = await getOrCreateUser(req.user!.uid, req.user!.email, req.user!.name);
+    const access = await assertUserCanAccessOrg(dbUser.id, orgId);
+    if (!access.allowed) {
+      res.status(403).json({ error: 'No tienes acceso a esta entidad.' });
+      return;
+    }
+
+    const [orgRow] = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, orgId))
+      .limit(1);
+
+    if (!orgRow) {
+      res.status(404).json({ error: 'Organización no encontrada.' });
+      return;
+    }
+
+    const [existingCfg] = await db
+      .select()
+      .from(tenantConfigurations)
+      .where(eq(tenantConfigurations.organizationId, orgId))
+      .limit(1);
+
+    res.json({
+      canEdit: access.isOrgAdmin,
+      tenantConfig: existingCfg
+        ? { ...existingCfg, updatedAt: existingCfg.updatedAt.toISOString() }
+        : { ...buildDefaultTenantConfig(orgRow), updatedAt: orgRow.updatedAt.toISOString() },
+    });
+  } catch (error) {
+    console.error('Error in GET /api/workspace/tenant-config/:orgId:', error);
+    res.status(500).json({ error: 'No se pudo consultar la configuración institucional.' });
+  }
+});
+
+// PUT /api/workspace/tenant-config/:orgId — Multi-tenant configurable por GAD / EP sin reescribir código
+workspaceRouter.put('/tenant-config/:orgId', async (req: AuthRequest, res) => {
+  try {
+    const orgId = Number(req.params['orgId']);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: 'Identificador de entidad inválido.' });
+      return;
+    }
+
+    const parsed = tenantConfigUpdateSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Parámetros multi-tenant inválidos.',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const dbUser = await getOrCreateUser(req.user!.uid, req.user!.email, req.user!.name);
+    const access = await assertUserCanAccessOrg(dbUser.id, orgId);
+    if (!access.allowed || !access.isOrgAdmin) {
+      res.status(403).json({
+        error: 'Solo un Administrador Central de la entidad puede modificar la configuración institucional.',
+      });
+      return;
+    }
+
+    const input = parsed.data;
+
+    const saved = await db.transaction(async (tx) => {
+      const [orgRow] = await tx
+        .select()
+        .from(organizations)
+        .where(eq(organizations.id, orgId))
+        .limit(1);
+
+      if (!orgRow) {
+        return null;
+      }
+
+      const defaults = buildDefaultTenantConfig(orgRow);
+      const [existing] = await tx
+        .select()
+        .from(tenantConfigurations)
+        .where(eq(tenantConfigurations.organizationId, orgId))
+        .limit(1);
+
+      const mergedSla: Record<string, number> = {
+        ...(orgRow.internalSlaConfig ?? {}),
+        ...(existing?.slaConfigOverridesJson ?? {}),
+        ...(input.slaConfigOverridesJson ?? {}),
+      };
+
+      if (input.customAreasJson) {
+        for (const area of input.customAreasJson) {
+          mergedSla[area.areaCode] = area.slaHours;
+        }
+      }
+
+      const nextEntitySizeMode =
+        input.sodPolicyOverridesJson?.entitySizeMode ??
+        existing?.sodPolicyOverridesJson?.entitySizeMode ??
+        orgRow.entitySizeMode;
+
+      // Sincroniza organizaciones con SLA y rigor SoD actualizado
+      await tx
+        .update(organizations)
+        .set({
+          entitySizeMode: nextEntitySizeMode,
+          internalSlaConfig: mergedSla,
+          updatedAt: new Date(),
+        })
+        .where(eq(organizations.id, orgId));
+
+      if (existing) {
+        const [updated] = await tx
+          .update(tenantConfigurations)
+          .set({
+            customAreasJson: input.customAreasJson ?? existing.customAreasJson,
+            sodPolicyOverridesJson: input.sodPolicyOverridesJson ?? existing.sodPolicyOverridesJson,
+            slaConfigOverridesJson: mergedSla,
+            internalNormativeSummary:
+              input.internalNormativeSummary ?? existing.internalNormativeSummary,
+            internalNormativeConfigJson:
+              input.internalNormativeConfigJson ?? existing.internalNormativeConfigJson,
+            brandingConfigJson: input.brandingConfigJson ?? existing.brandingConfigJson,
+            featureFlagsJson: input.featureFlagsJson ?? existing.featureFlagsJson,
+            updatedByUserId: dbUser.id,
+            updatedAt: new Date(),
+          })
+          .where(eq(tenantConfigurations.id, existing.id))
+          .returning();
+        return updated;
+      }
+
+      const [inserted] = await tx
+        .insert(tenantConfigurations)
+        .values({
+          organizationId: orgId,
+          customAreasJson: input.customAreasJson ?? defaults.customAreasJson,
+          sodPolicyOverridesJson: input.sodPolicyOverridesJson ?? defaults.sodPolicyOverridesJson,
+          slaConfigOverridesJson: mergedSla,
+          internalNormativeSummary:
+            input.internalNormativeSummary ?? defaults.internalNormativeSummary,
+          internalNormativeConfigJson:
+            input.internalNormativeConfigJson ?? defaults.internalNormativeConfigJson,
+          brandingConfigJson: input.brandingConfigJson ?? defaults.brandingConfigJson,
+          featureFlagsJson: input.featureFlagsJson ?? defaults.featureFlagsJson,
+          updatedByUserId: dbUser.id,
+        })
+        .returning();
+
+      return inserted;
+    });
+
+    if (!saved) {
+      res.status(404).json({ error: 'Entidad no encontrada.' });
+      return;
+    }
+
+    await recordAuditEvent({
+      organizationId: orgId,
+      actorUserId: dbUser.id,
+      action: 'TENANT_CONFIGURATION_UPDATED',
+      entityType: 'tenant_configurations',
+      entityId: String(saved.id),
+      details: {
+        entitySizeMode: saved.sodPolicyOverridesJson.entitySizeMode,
+        customAreasCount: saved.customAreasJson.length,
+        brandingDisplayName: saved.brandingConfigJson.displayName,
+      },
+    });
+
+    res.json({
+      tenantConfig: {
+        ...saved,
+        updatedAt: saved.updatedAt.toISOString(),
+      },
+    });
+  } catch (error) {
+    console.error('Error in PUT /api/workspace/tenant-config/:orgId:', error);
+    res.status(500).json({ error: 'No se pudo guardar la configuración multi-tenant.' });
+  }
+});
+
 // PATCH /api/workspace/profile
 workspaceRouter.patch('/profile', async (req: AuthRequest, res) => {
   try {
     const parsed = updateProfileSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Datos de perfil inválidos.', details: parsed.error.flatten() });
+      res
+        .status(400)
+        .json({ error: 'Datos de perfil inválidos.', details: parsed.error.flatten() });
       return;
     }
 
     const dbUser = await getOrCreateUser(req.user!.uid, req.user!.email, req.user!.name);
     const data = parsed.data;
 
+    if (data.cedula && data.cedula.length === 10) {
+      const check = inspectEcuadorIdStructure(data.cedula);
+      if (!check.validChecksum) {
+        res.status(400).json({ error: 'La cédula ingresada no tiene un dígito verificador válido.' });
+        return;
+      }
+    }
+
     const [updated] = await db
       .update(users)
       .set({
         ...(data.fullName !== undefined ? { fullName: data.fullName } : {}),
+        ...(data.cedula && data.cedula.length === 10 ? { cedula: data.cedula } : {}),
         ...(data.defaultMode !== undefined ? { defaultMode: data.defaultMode } : {}),
         ...(data.sercopCertNumber !== undefined ? { sercopCertNumber: data.sercopCertNumber } : {}),
         ...(data.sercopCertExpiresAt !== undefined
@@ -219,7 +567,11 @@ workspaceRouter.patch('/profile', async (req: AuthRequest, res) => {
       action: 'PROFILE_UPDATED',
       entityType: 'users',
       entityId: String(dbUser.id),
-      details: { defaultMode: updated.defaultMode, hasSercopCert: Boolean(updated.sercopCertNumber) },
+      details: {
+        defaultMode: updated.defaultMode,
+        hasCedula: Boolean(updated.cedula),
+        hasSercopCert: Boolean(updated.sercopCertNumber),
+      },
     });
 
     res.json({ user: updated });
@@ -229,7 +581,7 @@ workspaceRouter.patch('/profile', async (req: AuthRequest, res) => {
   }
 });
 
-// POST /api/workspace/organizations
+// POST /api/workspace/organizations (Transacción ACID)
 workspaceRouter.post('/organizations', async (req: AuthRequest, res) => {
   try {
     const parsed = createOrganizationSchema.safeParse(req.body);
@@ -243,7 +595,14 @@ workspaceRouter.post('/organizations', async (req: AuthRequest, res) => {
     const dbUser = await getOrCreateUser(req.user!.uid, req.user!.email, req.user!.name);
     const input = parsed.data;
 
-    // Si es un RUC cliente gestionado por un Consultor Multi-RUC, verificar acceso y cuota max_rucs
+    if (input.type === 'ENTITY' && !isEntityPortalEnabledServer()) {
+      res.status(403).json({
+        error:
+          'El alta directa de Entidades Públicas está reservada cuando se activa el portal institucional.',
+      });
+      return;
+    }
+
     if (input.parentConsultantOrgId) {
       const access = await assertUserCanAccessOrg(dbUser.id, input.parentConsultantOrgId);
       if (!access.allowed) {
@@ -276,38 +635,63 @@ workspaceRouter.post('/organizations', async (req: AuthRequest, res) => {
       }
     }
 
-    const [createdOrg] = await db
-      .insert(organizations)
-      .values({
-        type: input.type,
-        name: input.name,
-        ruc: input.ruc,
-        entitySizeMode: input.entitySizeMode,
-        createdByUserId: dbUser.id,
-      })
-      .returning();
+    const createdOrg = await db.transaction(async (tx) => {
+      const [org] = await tx
+        .insert(organizations)
+        .values({
+          type: input.type,
+          name: input.name,
+          ruc: input.ruc,
+          entitySizeMode: input.entitySizeMode,
+          createdByUserId: dbUser.id,
+        })
+        .returning();
 
-    if (input.parentConsultantOrgId && input.type === 'SUPPLIER') {
-      await db.insert(consultantClientRucs).values({
-        consultantOrgId: input.parentConsultantOrgId,
-        supplierOrgId: createdOrg.id,
-        grantedByUserId: dbUser.id,
-      });
-    } else {
-      const defaultArea =
-        input.areaCode ??
-        (input.type === 'ENTITY'
-          ? 'COMPRAS_PUBLICAS'
-          : 'PROVEEDOR_GERENCIA');
+      if (input.type === 'ENTITY') {
+        await tx.insert(tenantConfigurations).values({
+          organizationId: org.id,
+          sodPolicyOverridesJson: {
+            entitySizeMode: org.entitySizeMode,
+            enforceSercopCertBlocking: false,
+            voiceNoVoteThresholdUsd: 500000,
+            allowDelegatedAuthoritySignoff: true,
+          },
+          brandingConfigJson: {
+            displayName: org.name,
+            shortCode: org.ruc.slice(-4),
+            primaryColor: '#0f172a',
+            accentColor: '#0284c7',
+            logoUrl: null,
+            documentHeaderTitle: org.name,
+            documentFooterText: `RUC ${org.ruc} · Gestión de Contratación Pública`,
+          },
+          updatedByUserId: dbUser.id,
+        });
+      }
 
-      await db.insert(organizationMemberships).values({
-        organizationId: createdOrg.id,
-        userId: dbUser.id,
-        areaCode: defaultArea,
-        jobTitle: input.jobTitle || (input.type === 'ENTITY' ? 'Responsable de Compras' : 'Representante / Gestor'),
-        isOrgAdmin: true,
-      });
-    }
+      if (input.parentConsultantOrgId && input.type === 'SUPPLIER') {
+        await tx.insert(consultantClientRucs).values({
+          consultantOrgId: input.parentConsultantOrgId,
+          supplierOrgId: org.id,
+          grantedByUserId: dbUser.id,
+        });
+      } else {
+        const defaultArea =
+          input.areaCode ?? (input.type === 'ENTITY' ? 'COMPRAS_PUBLICAS' : 'PROVEEDOR_GERENCIA');
+
+        await tx.insert(organizationMemberships).values({
+          organizationId: org.id,
+          userId: dbUser.id,
+          areaCode: defaultArea,
+          jobTitle:
+            input.jobTitle ||
+            (input.type === 'ENTITY' ? 'Responsable de Compras' : 'Representante / Gestor'),
+          isOrgAdmin: true,
+        });
+      }
+
+      return org;
+    });
 
     await recordAuditEvent({
       organizationId: createdOrg.id,
@@ -358,7 +742,9 @@ workspaceRouter.patch('/organizations/:id/settings', async (req: AuthRequest, re
     const dbUser = await getOrCreateUser(req.user!.uid, req.user!.email, req.user!.name);
     const access = await assertUserCanAccessOrg(dbUser.id, orgId);
     if (!access.allowed || !access.isOrgAdmin) {
-      res.status(403).json({ error: 'Solo el administrador institucional puede modificar esta configuración.' });
+      res
+        .status(403)
+        .json({ error: 'Solo el administrador institucional puede modificar esta configuración.' });
       return;
     }
 
@@ -404,14 +790,16 @@ workspaceRouter.patch('/organizations/:id/settings', async (req: AuthRequest, re
   }
 });
 
-// POST /api/workspace/subscriptions/activate
+// POST /api/workspace/subscriptions/activate (Transacción ACID + exige isOrgAdmin para planes org)
 workspaceRouter.post('/subscriptions/activate', async (req: AuthRequest, res) => {
   try {
     await ensureCatalogSeeded();
 
     const parsed = activatePlanSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Solicitud de plan inválida.', details: parsed.error.flatten() });
+      res
+        .status(400)
+        .json({ error: 'Solicitud de plan inválida.', details: parsed.error.flatten() });
       return;
     }
 
@@ -426,29 +814,18 @@ workspaceRouter.post('/subscriptions/activate', async (req: AuthRequest, res) =>
 
     if (ownerType === 'ORGANIZATION') {
       if (!organizationId) {
-        res.status(400).json({ error: 'Debes seleccionar o crear una organización para activar este plan.' });
+        res
+          .status(400)
+          .json({ error: 'Debes seleccionar o crear una organización para activar este plan.' });
         return;
       }
       const access = await assertUserCanAccessOrg(dbUser.id, organizationId);
-      if (!access.allowed) {
-        res.status(403).json({ error: 'No tienes acceso a la organización indicada.' });
+      if (!access.allowed || !access.isOrgAdmin) {
+        res.status(403).json({
+          error: 'Solo un administrador de la organización puede activar o cambiar su suscripción.',
+        });
         return;
       }
-    }
-
-    // Cancelar suscripciones previas activas del mismo propietario para mantener estado limpio
-    if (ownerType === 'USER') {
-      await db
-        .update(subscriptions)
-        .set({ status: 'CANCELLED', updatedAt: new Date() })
-        .where(and(eq(subscriptions.ownerUserId, dbUser.id), eq(subscriptions.status, 'ACTIVE')));
-    } else if (organizationId) {
-      await db
-        .update(subscriptions)
-        .set({ status: 'CANCELLED', updatedAt: new Date() })
-        .where(
-          and(eq(subscriptions.ownerOrgId, organizationId), eq(subscriptions.status, 'ACTIVE')),
-        );
     }
 
     const periodEnd = new Date();
@@ -459,218 +836,7 @@ workspaceRouter.post('/subscriptions/activate', async (req: AuthRequest, res) =>
         ? (selectedPlan.entitlementsJson['limit.monthly_bid_credits'] as number)
         : 0;
 
-    const [createdSub] = await db
-      .insert(subscriptions)
-      .values({
-        ownerType,
-        ownerUserId: ownerType === 'USER' ? dbUser.id : null,
-        ownerOrgId: ownerType === 'ORGANIZATION' ? organizationId! : null,
-        planId: selectedPlan.id,
-        status: 'ACTIVE',
-        creditBalance: initialCredits,
-        currentPeriodEnd: periodEnd,
-      })
-      .returning();
-
-    const entitlementRows = Object.entries(selectedPlan.entitlementsJson || {}).map(
-      ([featureKey, val]) => ({
-        subscriptionId: createdSub.id,
-        featureKey,
-        isEnabled: typeof val === 'boolean' ? val : true,
-        numericLimit: typeof val === 'number' ? val : null,
-      }),
-    );
-
-    if (entitlementRows.length > 0) {
-      await db.insert(entitlements).values(entitlementRows);
-    }
-
-    await recordAuditEvent({
-      organizationId: ownerType === 'ORGANIZATION' ? organizationId : null,
-      actorUserId: dbUser.id,
-      action: 'SUBSCRIPTION_ACTIVATED',
-      entityType: 'subscriptions',
-      entityId: String(createdSub.id),
-      details: { planCode: selectedPlan.code, ownerType },
-    });
-
-    res.status(201).json({ subscription: createdSub, plan: selectedPlan });
-  } catch (error) {
-    console.error('Error in POST /api/workspace/subscriptions/activate:', error);
-    res.status(500).json({ error: 'No se pudo activar el plan seleccionado.' });
-  }
-});
-
-// PUT /api/workspace/onboarding/:requirementId
-workspaceRouter.put('/onboarding/:requirementId', async (req: AuthRequest, res) => {
-  try {
-    const requirementId = Number(req.params['requirementId']);
-    if (!Number.isInteger(requirementId) || requirementId <= 0) {
-      res.status(400).json({ error: 'Identificador de requisito inválido.' });
-      return;
-    }
-
-    const parsed = upsertOnboardingDocSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res
-        .status(400)
-        .json({ error: 'Datos de documento de onboarding inválidos.', details: parsed.error.flatten() });
-      return;
-    }
-
-    const dbUser = await getOrCreateUser(req.user!.uid, req.user!.email, req.user!.name);
-    const input = parsed.data;
-
-    const [requirement] = await db
-      .select()
-      .from(onboardingRequirements)
-      .where(eq(onboardingRequirements.id, requirementId))
-      .limit(1);
-
-    if (!requirement) {
-      res.status(404).json({ error: 'Requisito de onboarding no encontrado.' });
-      return;
-    }
-
-    if (input.ownerType === 'ORGANIZATION') {
-      if (!input.organizationId) {
-        res.status(400).json({ error: 'Se requiere una organización activa para registrar este documento.' });
-        return;
-      }
-      const access = await assertUserCanAccessOrg(dbUser.id, input.organizationId);
-      if (!access.allowed) {
-        res.status(403).json({ error: 'No tienes acceso a esta organización.' });
-        return;
-      }
-    }
-
-    // Bloquear marcar como "No aplica" documentos obligatorios (excepto GEN para entidades sin GEN)
-    if (
-      input.status === 'NOT_APPLICABLE' &&
-      requirement.severity === 'REQUIRED_BLOCKING' &&
-      requirement.code !== 'ENT_GEN_RESOLUCION_CPCS'
-    ) {
-      res.status(400).json({
-        error: 'Este documento es obligatorio/bloqueante para operar y no puede marcarse como No aplica.',
-      });
-      return;
-    }
-
-    let storageKey: string | null = null;
-    let sha256Hash: string | null = null;
-    if (input.fileBase64 && input.fileName) {
-      const safeFileName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const ownerPrefix =
-        input.ownerType === 'ORGANIZATION' ? `org_${input.organizationId}` : `user_${dbUser.id}`;
-      const buffer = Buffer.from(input.fileBase64, 'base64');
-      const stored = await storageAdapter.putObject(
-        `onboarding/${ownerPrefix}/${requirement.code}_${Date.now()}_${safeFileName}`,
-        buffer,
-      );
-      storageKey = stored.storageKey;
-      sha256Hash = stored.sha256Hash;
-    }
-
-    const existingCondition =
-      input.ownerType === 'ORGANIZATION'
-        ? and(
-            eq(onboardingDocuments.ownerType, 'ORGANIZATION'),
-            eq(onboardingDocuments.ownerOrgId, input.organizationId!),
-            eq(onboardingDocuments.requirementId, requirementId),
-          )
-        : and(
-            eq(onboardingDocuments.ownerType, 'USER'),
-            eq(onboardingDocuments.ownerUserId, dbUser.id),
-            eq(onboardingDocuments.requirementId, requirementId),
-          );
-
-    const [existing] = await db.select().from(onboardingDocuments).where(existingCondition).limit(1);
-
-    const issuedAtDate = input.issuedAt ? new Date(input.issuedAt) : null;
-    const expiresAtDate = input.expiresAt ? new Date(input.expiresAt) : null;
-
-    let savedDoc;
-    if (existing) {
-      const [updated] = await db
-        .update(onboardingDocuments)
-        .set({
-          status: input.status,
-          fileName: input.fileName ?? existing.fileName,
-          storageKey: storageKey ?? existing.storageKey,
-          sha256Hash: sha256Hash ?? existing.sha256Hash,
-          issuedAt: issuedAtDate,
-          expiresAt: expiresAtDate,
-          metadataJson: input.metadataJson ?? existing.metadataJson,
-          updatedAt: new Date(),
-        })
-        .where(eq(onboardingDocuments.id, existing.id))
-        .returning();
-      savedDoc = updated;
-    } else {
-      const [inserted] = await db
-        .insert(onboardingDocuments)
-        .values({
-          ownerType: input.ownerType,
-          ownerUserId: input.ownerType === 'USER' ? dbUser.id : null,
-          ownerOrgId: input.ownerType === 'ORGANIZATION' ? input.organizationId! : null,
-          requirementId,
-          status: input.status,
-          fileName: input.fileName ?? null,
-          storageKey,
-          sha256Hash,
-          issuedAt: issuedAtDate,
-          expiresAt: expiresAtDate,
-          metadataJson: input.metadataJson ?? {},
-        })
-        .returning();
-      savedDoc = inserted;
-    }
-
-    // Si el documento corresponde a GEN de la entidad, sincronizamos campos GEN de organizations
-    if (
-      requirement.code === 'ENT_GEN_RESOLUCION_CPCS' &&
-      input.ownerType === 'ORGANIZATION' &&
-      input.organizationId
-    ) {
-      const meta = input.metadataJson ?? {};
-      const allowedCpcs = Array.isArray(meta['genAllowedCpcs'])
-        ? meta['genAllowedCpcs'].filter((c): c is string => typeof c === 'string' && /^\d{5,9}$/.test(c))
-        : [];
-      const resolution =
-        typeof meta['genSercopResolution'] === 'string' ? meta['genSercopResolution'] : null;
-      const publishedAt =
-        typeof meta['genReglamentoPublishedAt'] === 'string' && meta['genReglamentoPublishedAt']
-          ? new Date(meta['genReglamentoPublishedAt'])
-          : null;
-
-      await db
-        .update(organizations)
-        .set({
-          genEnabled: input.status === 'VALID' && allowedCpcs.length > 0 && Boolean(resolution),
-          genSercopResolution: resolution,
-          genReglamentoPublishedAt: publishedAt,
-          genAllowedCpcs: allowedCpcs,
-          updatedAt: new Date(),
-        })
-        .where(eq(organizations.id, input.organizationId));
-    }
-
-    await recordAuditEvent({
-      organizationId: input.ownerType === 'ORGANIZATION' ? input.organizationId : null,
-      actorUserId: dbUser.id,
-      action: 'ONBOARDING_DOCUMENT_UPSERTED',
-      entityType: 'onboarding_documents',
-      entityId: String(savedDoc.id),
-      details: {
-        requirementCode: requirement.code,
-        status: savedDoc.status,
-        hasFile: Boolean(savedDoc.storageKey),
-      },
-    });
-
-    res.json({ document: savedDoc });
-  } catch (error) {
-    console.error('Error in PUT /api/workspace/onboarding/:requirementId:', error);
-    res.status(500).json({ error: 'No se pudo guardar el documento de onboarding.' });
-  }
-});
+    const createdSub = await db.transaction(async (tx) => {
+      if (ownerType === 'USER') {
+        await tx
+          .update(

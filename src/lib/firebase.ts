@@ -8,11 +8,12 @@ import {
 } from 'firebase/auth';
 
 export interface LocalClientSession {
-  token: string;
+  token: string | null;
   user: {
     id: number;
     uid: string;
     email: string;
+    cedula?: string | null;
     fullName: string;
     defaultMode: string;
   };
@@ -20,7 +21,7 @@ export interface LocalClientSession {
 
 type SessionListener = (session: LocalClientSession | null) => void;
 
-// Sesión local mantenida estrictamente en memoria de la aplicación (nunca en localStorage/sessionStorage)
+// Sesión mantenida en memoria + cookie HttpOnly gestionada exclusivamente por el servidor
 let currentLocalSession: LocalClientSession | null = null;
 const sessionListeners = new Set<SessionListener>();
 
@@ -40,6 +41,42 @@ export function subscribeLocalSession(listener: SessionListener): () => void {
   return () => {
     sessionListeners.delete(listener);
   };
+}
+
+/**
+ * Restaura una sesión activa desde la cookie HttpOnly al recargar la página (F5)
+ * sin almacenar tokens en localStorage ni sessionStorage.
+ */
+export async function restoreSessionFromCookie(): Promise<{
+  authenticated: boolean;
+  entityPortalEnabled?: boolean;
+}> {
+  try {
+    const res = await fetch('/api/auth/session', {
+      method: 'GET',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'Contrata360-SPA' },
+    });
+    if (!res.ok) return { authenticated: false };
+    const payload = (await res.json()) as {
+      authenticated?: boolean;
+      user?: LocalClientSession['user'] | null;
+      entityPortalEnabled?: boolean;
+    };
+    if (payload.authenticated && payload.user) {
+      setLocalSession({
+        token: null,
+        user: payload.user,
+      });
+      return {
+        authenticated: true,
+        entityPortalEnabled: payload.entityPortalEnabled,
+      };
+    }
+    return { authenticated: false, entityPortalEnabled: payload.entityPortalEnabled };
+  } catch {
+    return { authenticated: false };
+  }
 }
 
 // Carga opcional de firebase-applet-config.json sin romper compilación cuando el archivo no existe en local
@@ -102,13 +139,38 @@ export const isGoogleSsoAvailable: boolean = Boolean(resolvedAuth && resolvedPro
 export async function signInWithGoogle() {
   if (!resolvedAuth || !resolvedProvider) {
     throw new Error(
-      'El inicio de sesión con Google no está habilitado en este entorno local. Utiliza tu correo y contraseña o crea una cuenta.',
+      'El inicio de sesión con Google no está habilitado en este entorno. Utiliza tu correo y contraseña o crea una cuenta.',
     );
   }
   return signInWithPopup(resolvedAuth, resolvedProvider);
 }
 
 export async function logOut(): Promise<void> {
+  try {
+    const headers: Record<string, string> = { 'X-Requested-With': 'Contrata360-SPA' };
+    if (currentLocalSession?.token) {
+      headers['Authorization'] = `Bearer ${currentLocalSession.token}`;
+    }
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+    });
+  } catch {
+    // Limpieza local garantizada incluso si falla red
+  }
+  setLocalSession(null);
+  if (resolvedAuth && resolvedAuth.currentUser) {
+    await signOut(resolvedAuth);
+  }
+}
+
+export async function logOutAllDevices(): Promise<void> {
+  try {
+    await authFetch('/api/auth/logout-all', { method: 'POST' });
+  } catch {
+    // Limpieza local garantizada
+  }
   setLocalSession(null);
   if (resolvedAuth && resolvedAuth.currentUser) {
     await signOut(resolvedAuth);
@@ -118,7 +180,7 @@ export async function logOut(): Promise<void> {
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   let token: string | null = currentLocalSession?.token ?? null;
 
-  if (!token && resolvedAuth) {
+  if (!token && !currentLocalSession && resolvedAuth) {
     await resolvedAuth.authStateReady();
     const user = resolvedAuth.currentUser;
     if (user) {
@@ -126,14 +188,18 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
     }
   }
 
-  if (!token) {
-    throw new Error('Debes iniciar sesión para continuar.');
-  }
-
   const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${token}`);
+  headers.set('X-Requested-With', 'Contrata360-SPA');
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, { ...init, headers });
+
+  return fetch(input, {
+    ...init,
+    credentials: 'include',
+    headers,
+  });
 }

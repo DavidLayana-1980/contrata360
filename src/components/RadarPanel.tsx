@@ -85,7 +85,7 @@ export function RadarPanel({ data }: RadarPanelProps) {
       await loadRadar();
       setFeedback({
         type: 'ok',
-        text: 'Compra registrada en PostgreSQL. Radar anti-fraccionamiento y recurrencia recalculados.',
+        text: 'Compra registrada correctamente. Radar anti-fraccionamiento y recurrencia recalculados.',
       });
     } catch (err: unknown) {
       setFeedback({
@@ -182,7 +182,7 @@ export function RadarPanel({ data }: RadarPanelProps) {
           <span>01. Registrar compra o proceso en el radar anual ({fiscalYear})</span>
         </div>
         <p className="mt-1 text-xs text-slate-500">
-          Cada registro se guarda en PostgreSQL, valida el carril GEN si aplica y recalcula en vivo
+          Cada registro queda auditado, valida el carril GEN si aplica y recalcula en vivo
           fraccionamiento por CPC y recurrencia subjetiva DE 193.
         </p>
 

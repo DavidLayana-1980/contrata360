@@ -146,7 +146,7 @@ export const bidDecisionEnum = pgEnum('bid_decision', [
 ]);
 
 // ============================================================================
-// 1. IDENTIDAD, ORGANIZACIONES MULTI-ÁREA Y CONSULTORÍA MULTI-RUC
+// 1. IDENTIDAD, SESIONES REVOCABLES Y MULTI-TENANCY CONFIGURABLE POR ENTIDAD
 // ============================================================================
 
 export const users = pgTable(
@@ -155,7 +155,9 @@ export const users = pgTable(
     id: serial('id').primaryKey(),
     uid: text('uid').notNull().unique(), // Identificador externo (Firebase UID / local:<uuid> / OIDC sub)
     email: text('email').notNull(),
-    passwordHash: text('password_hash'), // Hash scrypt para autenticación local sin depender de Firebase
+    cedula: text('cedula'), // Cédula ecuatoriana (10 dígitos) verificada en SRI — clave canónica de identidad
+    passwordHash: text('password_hash'), // Hash scrypt para autenticación local
+    tokenVersion: integer('token_version').notNull().default(1), // Incremento revoca todas las sesiones activas
     fullName: text('full_name').notNull().default(''),
     sercopCertNumber: text('sercop_cert_number'),
     sercopCertExpiresAt: timestamp('sercop_cert_expires_at'),
@@ -163,7 +165,31 @@ export const users = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [index('idx_users_email').on(table.email)],
+  (table) => [
+    index('idx_users_email').on(table.email),
+    index('idx_users_cedula').on(table.cedula),
+  ],
+);
+
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: serial('id').primaryKey(),
+    jti: text('jti').notNull().unique(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    tokenHash: text('token_hash').notNull(), // SHA-256 del token firmado (nunca texto plano)
+    userAgent: text('user_agent'),
+    ipAddress: text('ip_address'),
+    expiresAt: timestamp('expires_at').notNull(),
+    revokedAt: timestamp('revoked_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_user_sessions_user').on(table.userId),
+    index('idx_user_sessions_expires').on(table.expiresAt),
+  ],
 );
 
 export const organizations = pgTable(
@@ -202,6 +228,94 @@ export const organizations = pgTable(
     uniqueIndex('uq_organizations_ruc_type').on(table.ruc, table.type),
     index('idx_organizations_type').on(table.type),
   ],
+);
+
+export interface TenantAreaConfigItem {
+  areaCode: string;
+  customLabel: string;
+  enabled: boolean;
+  slaHours: number;
+}
+
+export interface TenantSodOverrides {
+  entitySizeMode: 'STRICT_CORPORATE' | 'SMALL_ENTITY_LT3';
+  enforceSercopCertBlocking: boolean;
+  voiceNoVoteThresholdUsd: number;
+  allowDelegatedAuthoritySignoff: boolean;
+}
+
+export interface TenantBrandingConfig {
+  displayName: string;
+  shortCode: string;
+  primaryColor: string;
+  accentColor: string;
+  logoUrl: string | null;
+  documentHeaderTitle: string;
+  documentFooterText: string;
+}
+
+export interface TenantFeatureFlags {
+  enableGenGovernance: boolean;
+  enableInternalPolicyModule: boolean;
+  enableFailureAnalytics: boolean;
+  enableFederatedConsolidation: boolean;
+  enableCustomWorkflowSteps: boolean;
+}
+
+export const tenantConfigurations = pgTable(
+  'tenant_configurations',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull()
+      .unique(),
+    customAreasJson: jsonb('custom_areas_json').$type<TenantAreaConfigItem[]>().notNull().default([]),
+    sodPolicyOverridesJson: jsonb('sod_policy_overrides_json')
+      .$type<TenantSodOverrides>()
+      .notNull()
+      .default({
+        entitySizeMode: 'STRICT_CORPORATE',
+        enforceSercopCertBlocking: false,
+        voiceNoVoteThresholdUsd: 500000,
+        allowDelegatedAuthoritySignoff: true,
+      }),
+    slaConfigOverridesJson: jsonb('sla_config_overrides_json')
+      .$type<Record<string, number>>()
+      .notNull()
+      .default({}),
+    internalNormativeSummary: text('internal_normative_summary').notNull().default(''),
+    internalNormativeConfigJson: jsonb('internal_normative_config_json')
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    brandingConfigJson: jsonb('branding_config_json')
+      .$type<TenantBrandingConfig>()
+      .notNull()
+      .default({
+        displayName: '',
+        shortCode: '',
+        primaryColor: '#0f172a',
+        accentColor: '#0284c7',
+        logoUrl: null,
+        documentHeaderTitle: '',
+        documentFooterText: '',
+      }),
+    featureFlagsJson: jsonb('feature_flags_json')
+      .$type<TenantFeatureFlags>()
+      .notNull()
+      .default({
+        enableGenGovernance: true,
+        enableInternalPolicyModule: true,
+        enableFailureAnalytics: true,
+        enableFederatedConsolidation: true,
+        enableCustomWorkflowSteps: true,
+      }),
+    updatedByUserId: integer('updated_by_user_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('uq_tenant_config_org').on(table.organizationId)],
 );
 
 export const organizationMemberships = pgTable(
@@ -417,6 +531,10 @@ export const processes = pgTable(
       onDelete: 'cascade',
     }),
     ownerUserId: integer('owner_user_id').references(() => users.id), // Modo Individual "Mi Puesto"
+    entityRuc: text('entity_ruc'), // RUC (13 dígitos) de la entidad contratante — obligatorio para consolidación federada
+    entityName: text('entity_name'), // Razón social verificada en SRI de la entidad contratante
+    workScope: text('work_scope').notNull().default('INSTITUTIONAL_WORK'), // INSTITUTIONAL_WORK | PERSONAL_DRAFT
+    originMode: text('origin_mode').notNull().default('ENTITY_DIRECT'), // ENTITY_DIRECT | INDIVIDUAL_DIRECT | CONSOLIDATED_FROM_INDIVIDUAL
     code: text('code').notNull().unique(),
     soceCode: text('soce_code'),
     title: text('title').notNull(),
@@ -441,12 +559,14 @@ export const processes = pgTable(
       .default('0.00'),
     contractSignedAt: timestamp('contract_signed_at'),
     requiresSercop04Retention: boolean('requires_sercop_04_retention').notNull().default(false),
-    status: text('status').notNull().default('ACTIVE'), // ACTIVE | COMPLETED | CANCELLED | DESIERTO
+    status: text('status').notNull().default('ACTIVE'), // ACTIVE | AWARDED | IN_EXECUTION | COMPLETED | DESIERTO_* | CANCELADO_ART34 | ANULADO_ERROR_PROCEDIMIENTO
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [
     index('idx_processes_org_year_cpc').on(table.organizationId, table.fiscalYear, table.cpcCode),
+    index('idx_processes_org_status_year').on(table.organizationId, table.status, table.fiscalYear),
+    index('idx_processes_entity_ruc_soce').on(table.entityRuc, table.soceCode),
     index('idx_processes_owner_user').on(table.ownerUserId),
   ],
 );
@@ -732,9 +852,14 @@ export const usersRelations = relations(users, ({ many }) => ({
   memberships: many(organizationMemberships),
   subscriptions: many(subscriptions),
   onboardingDocuments: many(onboardingDocuments),
+  sessions: many(userSessions),
 }));
 
-export const organizationsRelations = relations(organizations, ({ many }) => ({
+export const organizationsRelations = relations(organizations, ({ one, many }) => ({
+  tenantConfiguration: one(tenantConfigurations, {
+    fields: [organizations.id],
+    references: [tenantConfigurations.organizationId],
+  }),
   memberships: many(organizationMemberships),
   subscriptions: many(subscriptions),
   processes: many(processes),

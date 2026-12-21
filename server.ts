@@ -3,8 +3,16 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
+import { checkDatabaseHealth, closeDatabasePool } from './src/db/index.ts';
 import { getOrCreateUser, getUserWithSubscriptions } from './src/db/users.ts';
+import { appConfig, isEntityPortalEnabledServer } from './src/lib/config.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  apiRateLimit,
+  corsMiddleware,
+  csrfOriginGuard,
+  securityHeadersMiddleware,
+} from './src/middleware/security.ts';
 import { authRouter } from './src/routes/auth.ts';
 import { workspaceRouter } from './src/routes/workspace.ts';
 import { normativeRouter } from './src/routes/normative.ts';
@@ -18,15 +26,42 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   const port = Number(process.env['PORT'] || 3000);
-  const appName = process.env['APP_NAME'] || 'Contrata 360';
+  const appName = appConfig.appName;
 
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  app.use(securityHeadersMiddleware);
+  app.use(corsMiddleware);
   app.use(express.json({ limit: '6mb' }));
+  app.use('/api', apiRateLimit);
+  app.use('/api', csrfOriginGuard);
 
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
       appName,
+      entityPortalEnabled: isEntityPortalEnabledServer(),
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/health/ready', async (_req, res) => {
+    const dbOk = await checkDatabaseHealth();
+    if (!dbOk) {
+      res.status(503).json({
+        status: 'degraded',
+        appName,
+        database: 'unavailable',
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+    res.json({
+      status: 'ready',
+      appName,
+      database: 'ok',
+      entityPortalEnabled: isEntityPortalEnabledServer(),
       timestamp: new Date().toISOString(),
     });
   });
@@ -38,6 +73,7 @@ async function startServer() {
       const profile = await getUserWithSubscriptions(identity.uid);
       res.json({
         appName,
+        entityPortalEnabled: isEntityPortalEnabledServer(),
         profile,
       });
     } catch (error: unknown) {
@@ -47,19 +83,19 @@ async function startServer() {
     }
   });
 
-  // Rutas de Autenticación, 3 Portales, SRI y Consola Central de Roles
+  // Rutas de Autenticación, 3 Portales, SRI, Sesiones HttpOnly y Consola Central de Roles
   app.use('/api/auth', authRouter);
 
-  // Rutas del Bloque 2: Identidad, Modalidad, Planes y Onboarding Documental
+  // Rutas de Identidad, Modalidad, Configuración Multi-Tenant, Planes y Onboarding Documental
   app.use('/api/workspace', workspaceRouter);
 
-  // Rutas del Bloque 3: Motor Normativo Literal, Asistente CPC Nivel 9, GEN y Radar Anti-Fraccionamiento
+  // Rutas del Motor Normativo Literal, Asistente CPC Nivel 9, GEN y Radar Anti-Fraccionamiento
   app.use('/api/normative', normativeRouter);
 
-  // Rutas del Bloque 4: Expedientes Multi-Área, SoD, Doble Reloj, Devoluciones y Plantillas .docx
+  // Rutas de Expedientes Multi-Área, SoD, Doble Reloj, Devoluciones y Plantillas .docx
   app.use('/api/processes', processesRouter);
 
-  // Rutas del Bloque 5: Workspace Proveedor (Pliegos/TDR y Bóveda) + Auditoría CGE y Banco de Referencias
+  // Rutas de Workspace Proveedor (Pliegos/TDR y Bóveda) + Auditoría CGE y Banco de Referencias
   app.use('/api/supplier', supplierRouter);
   app.use('/api/audit', auditKnowledgeRouter);
 
@@ -77,9 +113,28 @@ async function startServer() {
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`[${appName}] Servidor escuchando en http://0.0.0.0:${port}`);
+  const server = app.listen(port, '0.0.0.0', () => {
+    console.log(
+      `[${appName}] Servidor escuchando en http://0.0.0.0:${port} (Portal Entidades: ${
+        isEntityPortalEnabledServer() ? 'ACTIVO' : 'OCULTO'
+      })`,
+    );
   });
+
+  const gracefulShutdown = (signal: string) => {
+    console.log(`[${appName}] Señal ${signal} recibida. Cerrando servidor ordenadamente…`);
+    server.close(async () => {
+      try {
+        await closeDatabasePool();
+      } finally {
+        process.exit(0);
+      }
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 startServer().catch((error) => {

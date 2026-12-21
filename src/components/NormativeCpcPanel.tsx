@@ -204,7 +204,7 @@ export function NormativeCpcPanel({ data, onRefreshWorkspace }: NormativeCpcPane
       setNewCpcNorm(true);
       setNewCpcCons(false);
       await loadCpcs();
-      setCpcFeedback({ type: 'ok', text: 'CPC Nivel 9 guardado en PostgreSQL y auditado.' });
+      setCpcFeedback({ type: 'ok', text: 'Código CPC Nivel 9 registrado y verificado correctamente.' });
     } catch (err: unknown) {
       setCpcFeedback({
         type: 'err',
@@ -267,7 +267,7 @@ export function NormativeCpcPanel({ data, onRefreshWorkspace }: NormativeCpcPane
       await loadCpcs();
       setGenFeedback({
         type: 'ok',
-        text: 'Resolución SERCOP, regla de 30 días y lista blanca CPC Nivel 9 actualizadas en PostgreSQL.',
+        text: 'Resolución SERCOP, regla de 30 días y lista blanca CPC Nivel 9 actualizadas correctamente.',
       });
     } catch (err: unknown) {
       setGenFeedback({
@@ -343,7 +343,9 @@ export function NormativeCpcPanel({ data, onRefreshWorkspace }: NormativeCpcPane
         </div>
       </div>
 
-      {/* TAB 1: SIMULADOR DETERMINISTA + REPOSITORIO DE REGLAS LITERALES */}
+      {/* ===================================================================== */}
+      {/* TAB 1: SIMULADOR DETERMINISTA + REPOSITORIO DE REGLAS LITERALES       */}
+      {/* ===================================================================== */}
       {activeTab === 'simulator' && (
         <div className="space-y-8">
           <div className="grid gap-6 lg:grid-cols-12">
@@ -685,7 +687,9 @@ export function NormativeCpcPanel({ data, onRefreshWorkspace }: NormativeCpcPane
         </div>
       )}
 
-      {/* TAB 2: ASISTENTE CPC NIVEL 9 */}
+      {/* ===================================================================== */}
+      {/* TAB 2: ASISTENTE CPC NIVEL 9                                          */}
+      {/* ===================================================================== */}
       {activeTab === 'cpc' && (
         <div className="space-y-6">
           <section className="rounded-lg border border-slate-200 bg-white">
@@ -912,7 +916,9 @@ export function NormativeCpcPanel({ data, onRefreshWorkspace }: NormativeCpcPane
         </div>
       )}
 
-      {/* TAB 3: GOBIERNO DE GIRO ESPECÍFICO DE NEGOCIO (GEN) */}
+      {/* ===================================================================== */}
+      {/* TAB 3: GOBIERNO DE GIRO ESPECÍFICO DE NEGOCIO (GEN)                   */}
+      {/* ===================================================================== */}
       {activeTab === 'gen' && (
         <div className="space-y-6">
           {!activeEntity ? (

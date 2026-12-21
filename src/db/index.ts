@@ -12,6 +12,7 @@ export const createPool = (): Pool => {
     const sqlPortRaw = process.env['SQL_PORT'];
     const isUnixSocket = Boolean(sqlHost && sqlHost.startsWith('/'));
     const port = !isUnixSocket && sqlPortRaw ? Number(sqlPortRaw) : undefined;
+    const useSsl = process.env['SQL_SSL']?.trim().toLowerCase() === 'true';
 
     global._postgresPool = new Pool({
       host: sqlHost,
@@ -19,16 +20,34 @@ export const createPool = (): Pool => {
       user: process.env['SQL_USER'],
       password: process.env['SQL_PASSWORD'],
       database: process.env['SQL_DB_NAME'],
-      max: 10,
+      ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+      max: 15,
+      idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 15000,
     });
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle PostgreSQL pool client:', err);
+      console.error('Error inesperado en cliente inactivo del pool de base de datos:', err);
     });
   }
   return global._postgresPool;
 };
 
-const pool = createPool();
+export const pool = createPool();
 export const db = drizzle(pool, { schema });
+
+export async function checkDatabaseHealth(): Promise<boolean> {
+  try {
+    await pool.query('SELECT 1');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function closeDatabasePool(): Promise<void> {
+  if (global._postgresPool) {
+    await global._postgresPool.end();
+    global._postgresPool = undefined;
+  }
+}

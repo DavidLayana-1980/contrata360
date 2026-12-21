@@ -22,6 +22,8 @@ import {
   authFetch,
   getLocalSession,
   logOut,
+  logOutAllDevices,
+  restoreSessionFromCookie,
   subscribeLocalSession,
   type LocalClientSession,
 } from './lib/firebase.ts';
@@ -49,7 +51,9 @@ export default function App() {
   const [localSession, setLocalSessionState] = useState<LocalClientSession | null>(() =>
     getLocalSession(),
   );
-  const [authReady, setAuthReady] = useState(() => !auth);
+  const [cookieChecked, setCookieChecked] = useState(() => Boolean(getLocalSession()));
+  const [firebaseChecked, setFirebaseChecked] = useState(() => !auth);
+  const authReady = cookieChecked && firebaseChecked;
 
   const [workspace, setWorkspace] = useState<WorkspaceBootstrap | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
@@ -114,15 +118,30 @@ export default function App() {
     return unsub;
   }, [firebaseUser]);
 
+  // Restaura sesión desde cookie HttpOnly al recargar la página
+  useEffect(() => {
+    if (getLocalSession()) {
+      setCookieChecked(true);
+      return;
+    }
+    let active = true;
+    void restoreSessionFromCookie().finally(() => {
+      if (active) setCookieChecked(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Suscripción opcional a Firebase Auth (solo cuando Firebase tiene configuración válida)
   useEffect(() => {
     if (!auth) {
-      setAuthReady(true);
+      setFirebaseChecked(true);
       return;
     }
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
-      setAuthReady(true);
+      setFirebaseChecked(true);
       if (!user && !getLocalSession()) {
         setWorkspace(null);
         setSelectedMode(undefined);
@@ -132,13 +151,13 @@ export default function App() {
     return () => unsub();
   }, []);
 
-  // Carga automática cuando se autentica por Google SSO
+  // Carga automática cuando existe sesión restaurada (cookie HttpOnly o Google SSO)
   useEffect(() => {
-    if (firebaseUser && !localSession) {
+    if (authReady && isAuthenticated && !workspace && !loadingWorkspace) {
       void fetchWorkspace();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firebaseUser]);
+  }, [authReady, isAuthenticated]);
 
   const handlePortalAuthenticated = (ctx: AuthSuccessContext) => {
     setSelectedMode(ctx.defaultMode);
@@ -235,10 +254,20 @@ export default function App() {
             <span className="font-medium text-slate-900">{SECTION_LABELS[activeSection]}</span>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-3 shrink-0">
             <span className="hidden text-xs text-slate-600 sm:inline whitespace-nowrap">
               {displayName}
             </span>
+            {localSession && (
+              <button
+                type="button"
+                onClick={() => void logOutAllDevices()}
+                title="Cerrar sesión en todos tus dispositivos"
+                className="hidden rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 md:inline-flex whitespace-nowrap shrink-0"
+              >
+                Cerrar todas
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void logOut()}
@@ -278,7 +307,9 @@ export default function App() {
                   onRefresh={fetchWorkspace}
                 />
               )}
-              {activeSection === 'roles' && <EntityRolesPanel data={workspace} />}
+              {activeSection === 'roles' && workspace.entityPortalEnabled && (
+                <EntityRolesPanel data={workspace} />
+              )}
               {activeSection === 'supplier' && <SupplierWorkspacePanel data={workspace} />}
               {activeSection === 'onboarding' && (
                 <OnboardingPanel

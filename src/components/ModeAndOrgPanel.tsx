@@ -6,6 +6,7 @@ import {
   Loader2,
   Plus,
   Search,
+  Settings2,
   ShieldCheck,
   UserCheck,
 } from 'lucide-react';
@@ -35,6 +36,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
   const { mode, activeOrgId } = data.activeContext;
 
   const [fullName, setFullName] = useState(data.user.fullName);
+  const [cedula, setCedula] = useState(data.user.cedula ?? '');
   const [sercopCertNumber, setSercopCertNumber] = useState(data.user.sercopCertNumber ?? '');
   const [sercopCertExpiresAt, setSercopCertExpiresAt] = useState(
     data.user.sercopCertExpiresAt ? data.user.sercopCertExpiresAt.slice(0, 10) : '',
@@ -42,7 +44,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
   const [savingProfile, setSavingProfile] = useState(false);
 
   const [orgType, setOrgType] = useState<'ENTITY' | 'SUPPLIER' | 'CONSULTANT'>(
-    mode === 'ENTITY_MULTIAREA'
+    mode === 'ENTITY_MULTIAREA' && data.entityPortalEnabled
       ? 'ENTITY'
       : mode === 'CONSULTANT_MULTI_RUC'
         ? 'CONSULTANT'
@@ -69,6 +71,62 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
   const activeEntity = data.memberships.find(
     (m) => m.organizationId === activeOrgId && m.type === 'ENTITY',
   );
+
+  // Configuración multi-tenant institucional (Año 2 / Entidad Pública)
+  const tc = data.tenantConfig;
+  const [tenantDisplayName, setTenantDisplayName] = useState(
+    tc?.brandingConfigJson.displayName ?? activeEntity?.name ?? '',
+  );
+  const [tenantShortCode, setTenantShortCode] = useState(
+    tc?.brandingConfigJson.shortCode ?? activeEntity?.ruc.slice(-4) ?? '',
+  );
+  const [tenantPrimaryColor, setTenantPrimaryColor] = useState(
+    tc?.brandingConfigJson.primaryColor ?? '#0f172a',
+  );
+  const [tenantDocHeader, setTenantDocHeader] = useState(
+    tc?.brandingConfigJson.documentHeaderTitle ?? activeEntity?.name ?? '',
+  );
+  const [tenantDocFooter, setTenantDocFooter] = useState(
+    tc?.brandingConfigJson.documentFooterText ?? '',
+  );
+  const [tenantEnforceSercopBlock, setTenantEnforceSercopBlock] = useState(
+    tc?.sodPolicyOverridesJson.enforceSercopCertBlocking ?? false,
+  );
+  const [tenantVoiceThreshold, setTenantVoiceThreshold] = useState(
+    String(tc?.sodPolicyOverridesJson.voiceNoVoteThresholdUsd ?? 500000),
+  );
+  const [tenantSlaRequirente, setTenantSlaRequirente] = useState(
+    String(tc?.slaConfigOverridesJson?.['REQUIRENTE'] ?? 48),
+  );
+  const [tenantSlaCompras, setTenantSlaCompras] = useState(
+    String(tc?.slaConfigOverridesJson?.['COMPRAS_PUBLICAS'] ?? 24),
+  );
+  const [tenantSlaJuridico, setTenantSlaJuridico] = useState(
+    String(tc?.slaConfigOverridesJson?.['JURIDICO'] ?? 24),
+  );
+  const [tenantSlaFinanciero, setTenantSlaFinanciero] = useState(
+    String(tc?.slaConfigOverridesJson?.['FINANCIERO_PRESUPUESTO'] ?? 24),
+  );
+  const [tenantNormativeSummary, setTenantNormativeSummary] = useState(
+    tc?.internalNormativeSummary ?? '',
+  );
+  const [savingTenantCfg, setSavingTenantCfg] = useState(false);
+
+  useEffect(() => {
+    if (!tc) return;
+    setTenantDisplayName(tc.brandingConfigJson.displayName);
+    setTenantShortCode(tc.brandingConfigJson.shortCode);
+    setTenantPrimaryColor(tc.brandingConfigJson.primaryColor);
+    setTenantDocHeader(tc.brandingConfigJson.documentHeaderTitle);
+    setTenantDocFooter(tc.brandingConfigJson.documentFooterText);
+    setTenantEnforceSercopBlock(tc.sodPolicyOverridesJson.enforceSercopCertBlocking);
+    setTenantVoiceThreshold(String(tc.sodPolicyOverridesJson.voiceNoVoteThresholdUsd));
+    setTenantSlaRequirente(String(tc.slaConfigOverridesJson?.['REQUIRENTE'] ?? 48));
+    setTenantSlaCompras(String(tc.slaConfigOverridesJson?.['COMPRAS_PUBLICAS'] ?? 24));
+    setTenantSlaJuridico(String(tc.slaConfigOverridesJson?.['JURIDICO'] ?? 24));
+    setTenantSlaFinanciero(String(tc.slaConfigOverridesJson?.['FINANCIERO_PRESUPUESTO'] ?? 24));
+    setTenantNormativeSummary(tc.internalNormativeSummary ?? '');
+  }, [tc]);
 
   const lookupRuc = async (ruc: string, target: 'ORG' | 'CLIENT') => {
     const clean = ruc.replace(/\D/g, '');
@@ -123,6 +181,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
         method: 'PATCH',
         body: JSON.stringify({
           fullName: fullName.trim() || undefined,
+          cedula: cedula.replace(/\D/g, '') || undefined,
           defaultMode: mode,
           sercopCertNumber: sercopCertNumber.trim() || null,
           sercopCertExpiresAt: sercopCertExpiresAt
@@ -133,7 +192,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
       const payload = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(payload.error || 'No se pudo actualizar tu perfil.');
       await onRefresh();
-      setFeedback({ type: 'ok', text: 'Perfil y vigencia de Certificación SERCOP guardados.' });
+      setFeedback({ type: 'ok', text: 'Perfil, cédula y Certificación SERCOP guardados.' });
     } catch (err: unknown) {
       setFeedback({
         type: 'err',
@@ -241,7 +300,60 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
     }
   };
 
-  const modeDescriptions: Array<{ mode: OperatingMode; title: string; summary: string }> = [
+  const handleSaveTenantConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeEntity) return;
+    setSavingTenantCfg(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/workspace/tenant-config/${activeEntity.organizationId}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          brandingConfigJson: {
+            displayName: tenantDisplayName.trim() || activeEntity.name,
+            shortCode: tenantShortCode.trim() || activeEntity.ruc.slice(-4),
+            primaryColor: /^#[0-9a-fA-F]{6}$/.test(tenantPrimaryColor)
+              ? tenantPrimaryColor
+              : '#0f172a',
+            accentColor: tc?.brandingConfigJson.accentColor ?? '#0284c7',
+            logoUrl: tc?.brandingConfigJson.logoUrl ?? null,
+            documentHeaderTitle: tenantDocHeader.trim() || activeEntity.name,
+            documentFooterText: tenantDocFooter.trim(),
+          },
+          sodPolicyOverridesJson: {
+            entitySizeMode: activeEntity.entitySizeMode,
+            enforceSercopCertBlocking: tenantEnforceSercopBlock,
+            voiceNoVoteThresholdUsd: Number(tenantVoiceThreshold) || 500000,
+            allowDelegatedAuthoritySignoff:
+              tc?.sodPolicyOverridesJson.allowDelegatedAuthoritySignoff ?? true,
+          },
+          slaConfigOverridesJson: {
+            REQUIRENTE: Math.max(4, Number(tenantSlaRequirente) || 48),
+            COMPRAS_PUBLICAS: Math.max(4, Number(tenantSlaCompras) || 24),
+            JURIDICO: Math.max(4, Number(tenantSlaJuridico) || 24),
+            FINANCIERO_PRESUPUESTO: Math.max(4, Number(tenantSlaFinanciero) || 24),
+          },
+          internalNormativeSummary: tenantNormativeSummary.trim(),
+        }),
+      });
+      const payload = (await res.json()) as { error?: string };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo guardar la configuración institucional.');
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: 'Configuración institucional (SLAs, reglas SoD, membretes y normativa interna) guardada.',
+      });
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error guardando configuración institucional.',
+      });
+    } finally {
+      setSavingTenantCfg(false);
+    }
+  };
+
+  const allModeDescriptions: Array<{ mode: OperatingMode; title: string; summary: string }> = [
     {
       mode: 'ENTITY_MULTIAREA',
       title: 'Entidad Contratante Multi-Área',
@@ -263,6 +375,9 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
       summary: 'Administra múltiples empresas proveedoras con aislamiento estricto entre cada RUC.',
     },
   ];
+  const modeDescriptions = data.entityPortalEnabled
+    ? allModeDescriptions
+    : allModeDescriptions.filter((m) => m.mode !== 'ENTITY_MULTIAREA');
 
   return (
     <div className="space-y-8">
@@ -290,7 +405,11 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
 
       <section>
         <h3 className="text-sm font-semibold text-slate-900">01. Selecciona cómo deseas operar</h3>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div
+          className={`mt-3 grid gap-3 sm:grid-cols-2 ${
+            data.entityPortalEnabled ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+          }`}
+        >
           {modeDescriptions.map((item) => {
             const active = mode === item.mode;
             return (
@@ -318,7 +437,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
         </div>
       </section>
 
-      {activeEntity && mode === 'ENTITY_MULTIAREA' && (
+      {activeEntity && mode === 'ENTITY_MULTIAREA' && data.entityPortalEnabled && (
         <section className="rounded-lg border border-slate-200 bg-white p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
@@ -383,18 +502,34 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
           </p>
 
           <form onSubmit={(e) => void handleSaveProfile(e)} className="mt-4 space-y-4">
-            <div>
-              <label htmlFor="profile-name" className="block text-xs font-medium text-slate-700">
-                Nombre completo
-              </label>
-              <input
-                id="profile-name"
-                type="text"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Ej. Ing. David Layana"
-                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
-              />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="profile-name" className="block text-xs font-medium text-slate-700">
+                  Nombre completo
+                </label>
+                <input
+                  id="profile-name"
+                  type="text"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Ej. Ing. David Layana"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label htmlFor="profile-cedula" className="block text-xs font-medium text-slate-700">
+                  Cédula de identidad (10 dígitos)
+                </label>
+                <input
+                  id="profile-cedula"
+                  type="text"
+                  maxLength={10}
+                  value={cedula}
+                  onChange={(e) => setCedula(e.target.value.replace(/\D/g, ''))}
+                  placeholder="1710034065"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none"
+                />
+              </div>
             </div>
 
             <div className="grid gap-4 sm:grid-cols-2">
@@ -460,7 +595,9 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                   }
                   className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
                 >
-                  <option value="ENTITY">Entidad Contratante (EP / GAD / Estado)</option>
+                  {data.entityPortalEnabled && (
+                    <option value="ENTITY">Entidad Contratante (EP / GAD / Estado)</option>
+                  )}
                   <option value="SUPPLIER">Proveedor / Oferente</option>
                   <option value="CONSULTANT">Consultora Multi-RUC</option>
                 </select>
@@ -660,6 +797,202 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
               </div>
             </div>
           )}
+        </section>
+      )}
+
+      {activeEntity && mode === 'ENTITY_MULTIAREA' && data.entityPortalEnabled && (
+        <section className="rounded-lg border border-slate-200 bg-white p-6">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+            <Settings2 className="h-4 w-4 text-slate-700" />
+            <span>05. Configuración institucional parametrizable — {activeEntity.name}</span>
+          </div>
+          <p className="mt-1 text-xs text-slate-600">
+            Adapta tiempos de respuesta por área (SLAs), umbrales de segregación, membretes de
+            documentos y resumen de normativa interna propios de tu GAD, Ministerio o Empresa Pública.
+          </p>
+
+          <form onSubmit={(e) => void handleSaveTenantConfig(e)} className="mt-5 space-y-5">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Nombre institucional visible
+                </label>
+                <input
+                  type="text"
+                  value={tenantDisplayName}
+                  onChange={(e) => setTenantDisplayName(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Sigla o código corto
+                </label>
+                <input
+                  type="text"
+                  maxLength={24}
+                  value={tenantShortCode}
+                  onChange={(e) => setTenantShortCode(e.target.value.toUpperCase())}
+                  placeholder="Ej. EPMAPS / GAD-UIO"
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm uppercase text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Color institucional (membretes)
+                </label>
+                <div className="mt-1 flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={tenantPrimaryColor}
+                    onChange={(e) => setTenantPrimaryColor(e.target.value)}
+                    className="h-9 w-12 cursor-pointer rounded border border-slate-300 bg-white p-0.5"
+                  />
+                  <input
+                    type="text"
+                    value={tenantPrimaryColor}
+                    onChange={(e) => setTenantPrimaryColor(e.target.value)}
+                    className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Encabezado de documentos generados
+                </label>
+                <input
+                  type="text"
+                  value={tenantDocHeader}
+                  onChange={(e) => setTenantDocHeader(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Pie de página documental
+                </label>
+                <input
+                  type="text"
+                  value={tenantDocFooter}
+                  onChange={(e) => setTenantDocFooter(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-4 border-t border-slate-200 pt-4 sm:grid-cols-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  SLA Área Requirente (h)
+                </label>
+                <input
+                  type="number"
+                  min={4}
+                  max={720}
+                  value={tenantSlaRequirente}
+                  onChange={(e) => setTenantSlaRequirente(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  SLA Compras Públicas (h)
+                </label>
+                <input
+                  type="number"
+                  min={4}
+                  max={720}
+                  value={tenantSlaCompras}
+                  onChange={(e) => setTenantSlaCompras(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  SLA Jurídico (h)
+                </label>
+                <input
+                  type="number"
+                  min={4}
+                  max={720}
+                  value={tenantSlaJuridico}
+                  onChange={(e) => setTenantSlaJuridico(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  SLA Financiero (h)
+                </label>
+                <input
+                  type="number"
+                  min={4}
+                  max={720}
+                  value={tenantSlaFinanciero}
+                  onChange={(e) => setTenantSlaFinanciero(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-4 border-t border-slate-200 pt-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Umbral Comisión Técnica con voz sin voto (USD)
+                </label>
+                <input
+                  type="number"
+                  min={100000}
+                  max={5000000}
+                  step={10000}
+                  value={tenantVoiceThreshold}
+                  onChange={(e) => setTenantVoiceThreshold(e.target.value)}
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+                />
+              </div>
+              <div className="flex items-end pb-2">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={tenantEnforceSercopBlock}
+                    onChange={(e) => setTenantEnforceSercopBlock(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300"
+                  />
+                  Bloquear asignaciones si la Certificación SERCOP está vencida
+                </label>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700">
+                Resumen de normativa interna / manual de compras vigente
+              </label>
+              <textarea
+                rows={2}
+                value={tenantNormativeSummary}
+                onChange={(e) => setTenantNormativeSummary(e.target.value)}
+                placeholder="Ej. Resolución Interna N.° 014-2026: flujos internos de validación presupuestaria y delegación de firma…"
+                className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingTenantCfg || !activeEntity.isOrgAdmin}
+                className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {savingTenantCfg
+                  ? 'Guardando configuración…'
+                  : activeEntity.isOrgAdmin
+                    ? 'Guardar configuración institucional'
+                    : 'Solo Administrador Central puede editar'}
+              </button>
+            </div>
+          </form>
         </section>
       )}
 
