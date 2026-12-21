@@ -7,7 +7,9 @@ import {
 } from './components/AuthPortalsScreen.tsx';
 import { AuditKnowledgePanel } from './components/AuditKnowledgePanel.tsx';
 import { EntityRolesPanel } from './components/EntityRolesPanel.tsx';
+import { FailureAnalyticsPanel } from './components/FailureAnalyticsPanel.tsx';
 import { FederationConsentPanel } from './components/FederationConsentPanel.tsx';
+import { InternalPolicySimplificationPanel } from './components/InternalPolicySimplificationPanel.tsx';
 import { ModeAndOrgPanel } from './components/ModeAndOrgPanel.tsx';
 import { NormativeCpcPanel } from './components/NormativeCpcPanel.tsx';
 import { OnboardingPanel } from './components/OnboardingPanel.tsx';
@@ -38,6 +40,8 @@ const SECTION_LABELS: Record<WorkspaceSection, string> = {
   mode: 'Entorno y Modalidad',
   roles: 'Consola Central de Roles y Delegación',
   governance: 'Gobernanza de Roles, Lectura Contextual y Consolidación LOPDP',
+  analytics: 'Seguimiento, Analítica de Fallos y Mejores Prácticas',
+  policies: 'Normativa Interna y Simplificación de Trámites (LOOETA)',
   supplier: 'Mesa de Pliegos, TDR y Bóveda del Oferente',
   onboarding: 'Onboarding Documental',
   normative: 'Motor Normativo, CPC Nivel 9 y GEN',
@@ -192,7 +196,10 @@ export default function App() {
   const handleChangeMode = (nextMode: OperatingMode) => {
     setSelectedMode(nextMode);
     setSelectedOrgId(null);
-    if (activeSection === 'roles' && nextMode !== 'ENTITY_MULTIAREA') {
+    if (
+      (activeSection === 'roles' || activeSection === 'analytics' || activeSection === 'policies') &&
+      nextMode !== 'ENTITY_MULTIAREA'
+    ) {
       setActiveSection('mode');
     }
     if (
@@ -317,6 +324,12 @@ export default function App() {
                   data={workspace}
                   onRefreshWorkspace={() => fetchWorkspace()}
                 />
+              )}
+              {activeSection === 'analytics' && workspace.entityPortalEnabled && (
+                <FailureAnalyticsPanel data={workspace} />
+              )}
+              {activeSection === 'policies' && workspace.entityPortalEnabled && (
+                <InternalPolicySimplificationPanel data={workspace} />
               )}
               {activeSection === 'supplier' && <SupplierWorkspacePanel data={workspace} />}
               {activeSection === 'onboarding' && (

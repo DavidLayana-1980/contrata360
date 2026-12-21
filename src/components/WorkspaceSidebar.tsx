@@ -1,4 +1,6 @@
 import {
+  BarChart3,
+  BookOpenCheck,
   Briefcase,
   Building2,
   ClipboardCheck,
@@ -24,6 +26,8 @@ export type WorkspaceSection =
   | 'mode'
   | 'roles'
   | 'governance'
+  | 'analytics'
+  | 'policies'
   | 'onboarding'
   | 'supplier'
   | 'normative'
@@ -131,6 +135,22 @@ export function WorkspaceSidebar({
             label: 'Gobierno y LOPDP',
             icon: GitMerge,
             meta: 'SHA-256',
+          },
+        ]
+      : []),
+    ...(data.entityPortalEnabled && mode === 'ENTITY_MULTIAREA'
+      ? [
+          {
+            id: 'analytics' as const,
+            label: 'Analítica de Fallos',
+            icon: BarChart3,
+            meta: 'Art. 33/34',
+          },
+          {
+            id: 'policies' as const,
+            label: 'Normativa Interna',
+            icon: BookOpenCheck,
+            meta: 'LOOETA',
           },
         ]
       : []),

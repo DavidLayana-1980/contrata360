@@ -168,6 +168,40 @@ export const federationStatusEnum = pgEnum('federation_status', [
   'CANCELLED',
 ]);
 
+export const failureRootCauseEnum = pgEnum('failure_root_cause', [
+  'TDR_DEFICIENTE',
+  'CPC_INCORRECTO',
+  'PRESUPUESTO_IRREAL',
+  'ERROR_SOCE_PLAZOS',
+  'INHABILIDAD_OFERENTE',
+  'VIOLACION_SOD',
+  'FALTA_CONCURRENCIA',
+  'REQUISITO_RESTRICTIVO',
+  'DEMORA_INTERNA_BUROCRACIA',
+  'OTRO',
+]);
+
+export const internalPolicyDocTypeEnum = pgEnum('internal_policy_doc_type', [
+  'REGLAMENTO_INTERNO',
+  'INSTRUCTIVO_COMPRAS',
+  'RESOLUCION_DELEGACION',
+  'MANUAL_PROCESOS',
+  'FLUJO_APROBACIONES',
+]);
+
+export const policyComplianceStatusEnum = pgEnum('policy_compliance_status', [
+  'COMPATIBLE',
+  'COMPATIBLE_WITH_OBSERVATIONS',
+  'CONFLICT_LEGAL',
+]);
+
+export const simplificationStatusEnum = pgEnum('simplification_status', [
+  'PROPOSED',
+  'ACCEPTED',
+  'APPLIED',
+  'DISMISSED',
+]);
+
 // ============================================================================
 // 1. IDENTIDAD, SESIONES REVOCABLES Y MULTI-TENANCY CONFIGURABLE POR ENTIDAD
 // ============================================================================
@@ -1028,6 +1062,151 @@ export const federationConsolidationRequests = pgTable(
 );
 
 // ============================================================================
+// 10. BLOQUE 8: ANALÍTICA DE FALLOS, NORMATIVA INTERNA Y SIMPLIFICACIÓN LOOETA
+// ============================================================================
+
+export interface InternalWorkflowStep {
+  stepOrder: number;
+  name: string;
+  areaCode: string;
+  estimatedHours: number;
+  requiredSignature: boolean;
+  legalBasisType: 'LEGAL' | 'INTERNAL_POLICY';
+  documentsRequested: string[];
+  canRunInParallelWith?: string | null;
+}
+
+export interface PolicyCompatibilityFinding {
+  code: string;
+  severity: 'CONFLICT' | 'OBSERVATION' | 'SAFEGUARD';
+  statute: string;
+  title: string;
+  detail: string;
+  affectedSteps: string[];
+}
+
+export const processFailureEvents = pgTable(
+  'process_failure_events',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    outcomeType: text('outcome_type').notNull(), // DESIERTO_SIN_OFERTAS | DESIERTO_INCONVENIENTE | DESIERTO_INHABILITADOS | CANCELADO_ART34 | ANULADO_ERROR_PROCEDIMIENTO | FALLO_FASE_CRITICO
+    failedPhase: processPhaseEnum('failed_phase').notNull(),
+    responsibleAreaCode: areaCodeEnum('responsible_area_code').notNull(),
+    responsibleUserId: integer('responsible_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    rootCauseCategory: failureRootCauseEnum('root_cause_category').notNull(),
+    legalCitation: text('legal_citation').notNull(),
+    summary: text('summary').notNull(),
+    correctiveAction: text('corrective_action').notNull().default(''),
+    reworkHoursLost: numeric('rework_hours_lost', { precision: 8, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    budgetImpactedUsd: numeric('budget_impacted_usd', { precision: 14, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    preventable: boolean('preventable').notNull().default(true),
+    recordedByUserId: integer('recorded_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    occurredAt: timestamp('occurred_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_failure_events_org_outcome').on(table.organizationId, table.outcomeType),
+    index('idx_failure_events_org_cause').on(table.organizationId, table.rootCauseCategory),
+    index('idx_failure_events_process').on(table.processId),
+  ],
+);
+
+export const internalNormativeDocuments = pgTable(
+  'internal_normative_documents',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    title: text('title').notNull(),
+    docType: internalPolicyDocTypeEnum('doc_type').notNull(),
+    resolutionNumber: text('resolution_number').notNull().default(''),
+    effectiveDate: timestamp('effective_date'),
+    summary: text('summary').notNull().default(''),
+    rawContentText: text('raw_content_text').notNull().default(''),
+    workflowStepsJson: jsonb('workflow_steps_json')
+      .$type<InternalWorkflowStep[]>()
+      .notNull()
+      .default([]),
+    complianceStatus: policyComplianceStatusEnum('compliance_status')
+      .notNull()
+      .default('COMPATIBLE'),
+    compatibilityFindingsJson: jsonb('compatibility_findings_json')
+      .$type<PolicyCompatibilityFinding[]>()
+      .notNull()
+      .default([]),
+    baselineTotalHours: numeric('baseline_total_hours', { precision: 8, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    optimizedTotalHours: numeric('optimized_total_hours', { precision: 8, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    potentialHoursSaved: numeric('potential_hours_saved', { precision: 8, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    sha256Hash: text('sha256_hash').notNull(),
+    uploadedByUserId: integer('uploaded_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_internal_normatives_org').on(table.organizationId),
+    index('idx_internal_normatives_status').on(table.organizationId, table.complianceStatus),
+  ],
+);
+
+export const workflowSimplificationRecommendations = pgTable(
+  'workflow_simplification_recommendations',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    normativeDocumentId: integer('normative_document_id')
+      .references(() => internalNormativeDocuments.id, { onDelete: 'cascade' })
+      .notNull(),
+    recommendationCode: text('recommendation_code').notNull(),
+    category: text('category').notNull(), // ELIMINATE_DUPLICATE_STEP | PARALLELIZE_LANES | REMOVE_REDUNDANT_DOC | ALIGN_LEGAL_DEADLINE | PRESERVE_SOD_CONTROL
+    title: text('title').notNull(),
+    description: text('description').notNull(),
+    affectedAreasJson: jsonb('affected_areas_json').$type<string[]>().notNull().default([]),
+    legalBasis: text('legal_basis').notNull(),
+    controlImpactCheck: text('control_impact_check').notNull(),
+    estimatedHoursSaved: numeric('estimated_hours_saved', { precision: 8, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    priority: text('priority').notNull().default('MEDIUM'), // HIGH | MEDIUM | LOW
+    status: simplificationStatusEnum('status').notNull().default('PROPOSED'),
+    decisionNote: text('decision_note'),
+    decidedByUserId: integer('decided_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    decidedAt: timestamp('decided_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_simplification_recs_org_status').on(table.organizationId, table.status),
+    index('idx_simplification_recs_doc').on(table.normativeDocumentId),
+  ],
+);
+
+// ============================================================================
 // RELACIONES DRIZZLE
 // ============================================================================
 
@@ -1052,6 +1231,9 @@ export const organizationsRelations = relations(organizations, ({ one, many }) =
   bidAnalyses: many(bidAnalyses),
   contextMatrixRules: many(roleContextReadMatrix),
   federationRequests: many(federationConsolidationRequests),
+  failureEvents: many(processFailureEvents),
+  internalNormativeDocuments: many(internalNormativeDocuments),
+  simplificationRecommendations: many(workflowSimplificationRecommendations),
 }));
 
 export const subscriptionsRelations = relations(subscriptions, ({ one, many }) => ({
@@ -1079,4 +1261,5 @@ export const processesRelations = relations(processes, ({ one, many }) => ({
   roleObservations: many(processRoleObservations),
   roleSubrogations: many(processRoleSubrogations),
   federationRequests: many(federationConsolidationRequests),
+  failureEvents: many(processFailureEvents),
 }));
