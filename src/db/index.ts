@@ -8,23 +8,40 @@ declare global {
 
 export const createPool = (): Pool => {
   if (!global._postgresPool) {
-    const sqlHost = process.env['SQL_HOST'];
-    const sqlPortRaw = process.env['SQL_PORT'];
+    const databaseUrl = process.env['DATABASE_URL']?.trim();
+    const sqlHost = process.env['SQL_HOST']?.trim();
+    const sqlPortRaw = process.env['SQL_PORT']?.trim();
     const isUnixSocket = Boolean(sqlHost && sqlHost.startsWith('/'));
     const port = !isUnixSocket && sqlPortRaw ? Number(sqlPortRaw) : undefined;
     const useSsl = process.env['SQL_SSL']?.trim().toLowerCase() === 'true';
 
-    global._postgresPool = new Pool({
-      host: sqlHost,
-      ...(port ? { port } : {}),
-      user: process.env['SQL_USER'],
-      password: process.env['SQL_PASSWORD'],
-      database: process.env['SQL_DB_NAME'],
-      ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
-      max: 15,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 15000,
-    });
+    if (sqlHost) {
+      global._postgresPool = new Pool({
+        host: sqlHost,
+        ...(port ? { port } : {}),
+        user: process.env['SQL_USER'],
+        password: process.env['SQL_PASSWORD'],
+        database: process.env['SQL_DB_NAME'],
+        ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+        max: 15,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 15000,
+      });
+    } else if (databaseUrl) {
+      global._postgresPool = new Pool({
+        connectionString: databaseUrl,
+        ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+        max: 15,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 15000,
+      });
+    } else {
+      global._postgresPool = new Pool({
+        max: 15,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 15000,
+      });
+    }
 
     global._postgresPool.on('error', (err) => {
       console.error('Error inesperado en cliente inactivo del pool de base de datos:', err);
