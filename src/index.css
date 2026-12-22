@@ -1,18 +1,89 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  /* Tipografía limpia tipo Helvética (neo-grotesca comercial) + monoespaciada tabular */
+  --font-sans: "Helvetica Neue", "Public Sans", Helvetica, Arial, ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Identidad Tricolor Ecuador — Contrata 360 */
+  /* Azul institucional (color principal / confianza / acciones primarias) */
+  --color-ec-blue-950: #071936;
+  --color-ec-blue-900: #0b2a5b;
+  --color-ec-blue-800: #113a7a;
+  --color-ec-blue-700: #154692;
+  --color-ec-blue-200: #c5d6ee;
+  --color-ec-blue-100: #e6effa;
+  --color-ec-blue-50: #f3f7fd;
+
+  /* Amarillo Ecuador (acento institucional, alertas preventivas y vencimientos próximos) */
+  --color-ec-gold-700: #8f6000;
+  --color-ec-gold-600: #b47b00;
+  --color-ec-gold-500: #e5a800;
+  --color-ec-gold-200: #f5df96;
+  --color-ec-gold-100: #fef7dc;
+  --color-ec-gold-50: #fffbeb;
+
+  /* Rojo Ecuador (reservado estrictamente para bloqueos críticos, vencidos y riesgo legal) */
+  --color-ec-red-700: #b91c1c;
+  --color-ec-red-600: #ce1126;
+  --color-ec-red-200: #fecaca;
+  --color-ec-red-50: #fef2f2;
+
+  /* Neutros fríos de alto contraste */
+  --color-ec-canvas: #f5f7fa;
+  --color-ec-ink: #0d1b2a;
+  --color-ec-border: #dce3ee;
 }
 
 @layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
   body {
     font-family: var(--font-sans);
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: var(--color-ec-canvas);
+    color: var(--color-ec-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--color-ec-blue-700);
+    outline-offset: 2px;
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Franja tricolor ecuatoriana (proporción 2:1:1 — Amarillo 50%, Azul 25%, Rojo 25%) */
+.ec-tricolor-strip {
+  height: 3px;
+  width: 100%;
+  background: linear-gradient(
+    90deg,
+    #e5a800 0%,
+    #e5a800 50%,
+    #0b2a5b 50%,
+    #0b2a5b 75%,
+    #ce1126 75%,
+    #ce1126 100%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

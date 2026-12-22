@@ -25,6 +25,7 @@ import { billingRouter } from './src/routes/billing.ts';
 import { contractsRouter } from './src/routes/contracts.ts';
 import { planningRouter } from './src/routes/planning.ts';
 import { precontractualRouter } from './src/routes/precontractual.ts';
+import { closureRouter } from './src/routes/closure.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -129,6 +130,9 @@ async function startServer() {
 
   // Rutas de Fase Precontractual Bilateral (Comisión Técnica Art. 18, Preguntas Art. 72, Convalidación Art. 79 y Calificación Arts. 32-33)
   app.use('/api/precontractual', precontractualRouter);
+
+  // Rutas de Cierre Final: Dashboard Ejecutivo 360°, Expediente Foliado CGE, Modificaciones (Arts. 85-89) y Terminación (Arts. 92-95)
+  app.use('/api/closure', closureRouter);
 
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({

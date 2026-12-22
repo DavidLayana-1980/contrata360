@@ -121,11 +121,15 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
   const [soceCode, setSoceCode] = useState('');
   const [entityRucLookup, setEntityRucLookup] = useState('');
   const [lookingUpEntity, setLookingUpEntity] = useState(false);
+  const [entityLookupFeedback, setEntityLookupFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
   const [entityName, setEntityName] = useState('');
   const [processTitle, setProcessTitle] = useState('');
   const [procedureType, setProcedureType] = useState('SUBASTA_INVERSA');
-  const [cpcCode, setCpcCode] = useState('452300011');
-  const [budgetUsd, setBudgetUsd] = useState('85000');
+  const [cpcCode, setCpcCode] = useState('');
+  const [budgetUsd, setBudgetUsd] = useState('');
   const [rawText, setRawText] = useState('');
   const [tdrFileName, setTdrFileName] = useState('');
   const [tdrFileBase64, setTdrFileBase64] = useState<string | undefined>(undefined);
@@ -189,18 +193,40 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
   // Verificación automática del RUC de la Entidad Contratante vía SRI
   useEffect(() => {
     const cleaned = entityRucLookup.replace(/\D/g, '');
-    if (cleaned.length !== 13) return;
+    if (cleaned.length !== 13) {
+      setEntityLookupFeedback(null);
+      return;
+    }
     let cancelled = false;
     setLookingUpEntity(true);
+    setEntityLookupFeedback(null);
     void (async () => {
       try {
         const res = await fetch(`/api/auth/lookup-id/${cleaned}`);
         const payload = (await res.json()) as {
-          found?: boolean;
+          validChecksum?: boolean;
+          foundInOfficialRegistry?: boolean;
           legalName?: string | null;
+          provinceName?: string;
+          message?: string;
         };
-        if (!cancelled && payload.found && payload.legalName) {
+        if (cancelled) return;
+        if (payload.foundInOfficialRegistry && payload.legalName) {
           setEntityName(payload.legalName);
+          setEntityLookupFeedback({
+            ok: true,
+            text: `Entidad verificada en SRI${payload.provinceName ? ` · ${payload.provinceName}` : ''}`,
+          });
+        } else if (payload.validChecksum === false) {
+          setEntityLookupFeedback({
+            ok: false,
+            text: payload.message || 'El RUC no supera la verificación ecuatoriana.',
+          });
+        } else if (payload.message) {
+          setEntityLookupFeedback({
+            ok: true,
+            text: payload.message,
+          });
         }
       } catch {
         // Permite continuar con ingreso manual si SRI tarda en responder
@@ -459,7 +485,7 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+          <h1 className="text-2xl font-bold tracking-tight text-ec-blue-950">
             Mesa de Pliegos, TDR y Bóveda del Oferente
           </h1>
           <p className="mt-1 text-sm text-slate-600">
@@ -474,7 +500,7 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
             setTab('bids');
             setShowAnalyzeForm((v) => !v);
           }}
-          className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0"
+          className="inline-flex min-h-[42px] items-center gap-2 rounded-md bg-ec-blue-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-ec-blue-700 whitespace-nowrap shrink-0"
         >
           <FileSearch className="h-4 w-4" />
           {showAnalyzeForm ? 'Cerrar formulario' : 'Analizar nuevo Pliego / TDR'}
@@ -482,14 +508,16 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
       </div>
 
       {/* Franja de métricas clave */}
-      <div className="grid gap-4 border-y border-slate-200 py-4 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 border-y border-ec-border py-4 sm:grid-cols-4">
         <div>
           <p className="text-xs font-medium text-slate-500">Pliegos analizados</p>
-          <p className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">{bids.length}</p>
+          <p className="mt-1 font-mono text-xl font-bold text-ec-blue-950 tabular-nums">
+            {bids.length}
+          </p>
         </div>
         <div>
           <p className="text-xs font-medium text-slate-500">CPCs habilitados en tu RUP</p>
-          <p className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
+          <p className="mt-1 font-mono text-xl font-bold text-ec-blue-950 tabular-nums">
             {vault?.summary.rupEnabledCpcsCount ?? 0}
           </p>
         </div>
@@ -503,9 +531,11 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
           <p className="text-xs font-medium text-slate-500">Por vencer o vencidos</p>
           <p
             className={`mt-1 font-mono text-xl font-bold tabular-nums ${
-              (vault?.summary.expired ?? 0) + (vault?.summary.expiringSoon ?? 0) > 0
-                ? 'text-red-700'
-                : 'text-slate-900'
+              (vault?.summary.expired ?? 0) > 0
+                ? 'text-ec-red-700'
+                : (vault?.summary.expiringSoon ?? 0) > 0
+                  ? 'text-ec-gold-600'
+                  : 'text-ec-blue-950'
             }`}
           >
             {(vault?.summary.expired ?? 0) + (vault?.summary.expiringSoon ?? 0)}
@@ -514,7 +544,7 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
       </div>
 
       {bannerError && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+        <div className="rounded-lg border border-ec-red-200 bg-ec-red-50 px-4 py-3 text-sm text-ec-red-700">
           {bannerError}
         </div>
       )}
@@ -525,14 +555,14 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
       )}
 
       {/* Pestañas principales */}
-      <div className="flex flex-wrap gap-6 border-b border-slate-200">
+      <div className="flex flex-wrap gap-6 border-b border-ec-border">
         <button
           type="button"
           onClick={() => setTab('bids')}
-          className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm font-medium transition-colors whitespace-nowrap ${
+          className={`inline-flex min-h-[42px] items-center gap-2 border-b-2 pb-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
             tab === 'bids'
-              ? 'border-slate-900 text-slate-900'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-ec-blue-900 text-ec-blue-900'
+              : 'border-transparent text-slate-500 hover:text-ec-blue-900'
           }`}
         >
           <ClipboardCheck className="h-4 w-4" />
@@ -542,10 +572,10 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
         <button
           type="button"
           onClick={() => setTab('vault')}
-          className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm font-medium transition-colors whitespace-nowrap ${
+          className={`inline-flex min-h-[42px] items-center gap-2 border-b-2 pb-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
             tab === 'vault'
-              ? 'border-slate-900 text-slate-900'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
+              ? 'border-ec-blue-900 text-ec-blue-900'
+              : 'border-transparent text-slate-500 hover:text-ec-blue-900'
           }`}
         >
           <FolderLock className="h-4 w-4" />
@@ -593,13 +623,16 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                     required
                     value={soceCode}
                     onChange={(e) => setSoceCode(e.target.value)}
-                    placeholder="SIE-EP-2026-014"
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm"
+                    placeholder="Ej. SIE-GADMQ-2026-014"
+                    className="mt-1 min-h-[42px] w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm focus:border-ec-blue-700 focus:outline-none"
                   />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Cópialo del encabezado del pliego publicado en compraspublicas.gob.ec.
+                  </p>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700">
-                    RUC de la entidad (opcional — consulta SRI)
+                    RUC de la entidad (autocompleta desde SRI)
                   </label>
                   <div className="relative mt-1">
                     <input
@@ -607,13 +640,22 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                       maxLength={13}
                       value={entityRucLookup}
                       onChange={(e) => setEntityRucLookup(e.target.value.replace(/\D/g, ''))}
-                      placeholder="1760003410001"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums"
+                      placeholder="Ej. 1760003410001"
+                      className="min-h-[42px] w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums focus:border-ec-blue-700 focus:outline-none"
                     />
                     {lookingUpEntity && (
-                      <Loader2 className="absolute right-2.5 top-2.5 h-4 w-4 animate-spin text-slate-400" />
+                      <Loader2 className="absolute right-2.5 top-3 h-4 w-4 animate-spin text-ec-blue-700" />
                     )}
                   </div>
+                  {entityLookupFeedback && (
+                    <p
+                      className={`mt-1 text-[11px] font-medium ${
+                        entityLookupFeedback.ok ? 'text-emerald-700' : 'text-ec-red-700'
+                      }`}
+                    >
+                      {entityLookupFeedback.text}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700">Entidad Contratante</label>
@@ -622,8 +664,8 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                     required
                     value={entityName}
                     onChange={(e) => setEntityName(e.target.value)}
-                    placeholder="Se completa con el RUC o ingrésala"
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                    placeholder="Ej. Municipio del Distrito Metropolitano de Quito"
+                    className="mt-1 min-h-[42px] w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-ec-blue-700 focus:outline-none"
                   />
                 </div>
               </div>
@@ -638,8 +680,8 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                     required
                     value={processTitle}
                     onChange={(e) => setProcessTitle(e.target.value)}
-                    placeholder="Adquisición de equipamiento informático…"
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                    placeholder="Ej. Adquisición de computadores portátiles y monitores para gestión operativa"
+                    className="mt-1 min-h-[42px] w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-ec-blue-700 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -647,7 +689,7 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                   <select
                     value={procedureType}
                     onChange={(e) => setProcedureType(e.target.value)}
-                    className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                    className="mt-1 min-h-[42px] w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm focus:border-ec-blue-700 focus:outline-none"
                   >
                     <option value="SUBASTA_INVERSA">Subasta Inversa Electrónica</option>
                     <option value="LICITACION">Licitación</option>
@@ -666,12 +708,12 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                       required
                       value={cpcCode}
                       onChange={(e) => setCpcCode(e.target.value.replace(/\D/g, ''))}
-                      placeholder="452300011"
-                      className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-2 font-mono text-xs tabular-nums"
+                      placeholder="Ej. 452300011"
+                      className="mt-1 min-h-[42px] w-full rounded-md border border-slate-300 px-2.5 py-2 font-mono text-xs tabular-nums focus:border-ec-blue-700 focus:outline-none"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700">Presup. USD</label>
+                    <label className="block text-xs font-medium text-slate-700">Presup. sin IVA</label>
                     <input
                       type="number"
                       step="0.01"
@@ -679,7 +721,8 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                       required
                       value={budgetUsd}
                       onChange={(e) => setBudgetUsd(e.target.value)}
-                      className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-2 font-mono text-xs tabular-nums"
+                      placeholder="Ej. 85000.00"
+                      className="mt-1 min-h-[42px] w-full rounded-md border border-slate-300 px-2.5 py-2 font-mono text-xs tabular-nums focus:border-ec-blue-700 focus:outline-none"
                     />
                   </div>
                 </div>
@@ -690,8 +733,8 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                   <label className="block text-xs font-medium text-slate-700">
                     Adjuntar Pliego / TDR (.docx)
                   </label>
-                  <label className="mt-1 flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-slate-300 bg-slate-50 px-3 py-5 text-xs font-medium text-slate-700 hover:bg-slate-100">
-                    <FileUp className="h-4 w-4 text-slate-500" />
+                  <label className="mt-1 flex min-h-[88px] cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-ec-blue-200 bg-ec-blue-50/70 px-3 py-5 text-xs font-medium text-ec-blue-900 hover:bg-ec-blue-100/70">
+                    <FileUp className="h-4 w-4 text-ec-blue-700" />
                     <span className="truncate">{tdrFileName || 'Seleccionar archivo Word (.docx)'}</span>
                     <input
                       type="file"
@@ -709,24 +752,24 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                     rows={4}
                     value={rawText}
                     onChange={(e) => setRawText(e.target.value)}
-                    placeholder="Pega aquí las secciones de especificaciones técnicas, experiencia requerida, plazo de entrega y condiciones de pago…"
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                    placeholder="Ej. Plazo de entrega: 30 días calendario. Experiencia específica mínima: 2 actas de entrega-recepción definitiva en los últimos 5 años. Garantía técnica: 24 meses…"
+                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-ec-blue-700 focus:outline-none"
                   />
                 </div>
               </div>
 
-              <div className="flex justify-end gap-3 pt-1">
+              <div className="flex flex-wrap justify-end gap-3 pt-1">
                 <button
                   type="button"
                   onClick={() => setShowAnalyzeForm(false)}
-                  className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-100"
+                  className="min-h-[42px] rounded-md border border-ec-border bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={analyzing}
-                  className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                  className="min-h-[42px] rounded-md bg-ec-blue-900 px-4 py-2 text-sm font-semibold text-white hover:bg-ec-blue-700 disabled:opacity-50"
                 >
                   {analyzing ? 'Analizando Pliego y TDR…' : 'Analizar Pliego y TDR'}
                 </button>
@@ -771,7 +814,7 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                         type="button"
                         onClick={() => setSelectedBidId(b.id)}
                         className={`block w-full px-4 py-3.5 text-left transition-colors ${
-                          active ? 'bg-slate-900 text-white' : 'hover:bg-slate-50'
+                          active ? 'bg-ec-blue-900 text-white' : 'hover:bg-ec-blue-50/70'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -1206,7 +1249,7 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
               <button
                 type="submit"
                 disabled={savingVault}
-                className="w-full rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                className="min-h-[42px] w-full rounded-md bg-ec-blue-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-ec-blue-700 disabled:opacity-50"
               >
                 {savingVault ? 'Guardando en bóveda…' : 'Guardar documento en bóveda'}
               </button>

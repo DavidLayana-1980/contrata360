@@ -419,14 +419,14 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                 onClick={() => onChangeMode(item.mode)}
                 className={`rounded-lg border p-4 text-left transition-colors ${
                   active
-                    ? 'border-slate-900 bg-slate-900 text-white'
-                    : 'border-slate-200 bg-white text-slate-900 hover:border-slate-400'
+                    ? 'border-ec-blue-900 bg-ec-blue-900 text-white'
+                    : 'border-ec-border bg-white text-ec-ink hover:border-ec-blue-700/60'
                 }`}
               >
                 <p className="text-sm font-semibold">{item.title}</p>
                 <p
                   className={`mt-1.5 text-xs leading-relaxed ${
-                    active ? 'text-slate-300' : 'text-slate-600'
+                    active ? 'text-blue-100/90' : 'text-slate-600'
                   }`}
                 >
                   {item.summary}
@@ -528,7 +528,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                   onChange={(e) => setCedula(e.target.value.replace(/\D/g, ''))}
                   placeholder="1710034065"
                   className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none"
-                />
+                  />
               </div>
             </div>
 
@@ -564,7 +564,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
             <button
               type="submit"
               disabled={savingProfile}
-              className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              className="min-h-[42px] rounded-md bg-ec-blue-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-ec-blue-700 disabled:opacity-50"
             >
               {savingProfile ? 'Guardando…' : 'Guardar perfil y modalidad por defecto'}
             </button>
@@ -695,7 +695,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
             <button
               type="submit"
               disabled={creatingOrg}
-              className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-md bg-ec-blue-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-ec-blue-700 disabled:opacity-50"
             >
               <Plus className="h-4 w-4" />
               {creatingOrg ? 'Registrando…' : 'Crear organización'}
@@ -734,14 +734,14 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                       pattern="\d{13}"
                       value={clientRuc}
                       onChange={(e) => setClientRuc(e.target.value.replace(/\D/g, ''))}
-                      placeholder="RUC (13 dígitos)"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none"
+                      placeholder="Ej. 0992458123001"
+                      className="min-h-[42px] w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-ec-ink tabular-nums focus:border-ec-blue-700 focus:outline-none"
                     />
                     <button
                       type="button"
                       disabled={clientRuc.length !== 13 || clientRucLoading}
                       onClick={() => void lookupRuc(clientRuc, 'CLIENT')}
-                      className="inline-flex shrink-0 items-center justify-center rounded-md border border-slate-300 bg-slate-50 px-2.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      className="inline-flex min-h-[42px] min-w-[42px] shrink-0 items-center justify-center rounded-md border border-ec-border bg-ec-blue-50 px-2.5 text-ec-blue-900 hover:bg-ec-blue-100 disabled:opacity-50"
                     >
                       {clientRucLoading ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -756,18 +756,26 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                     value={clientName}
                     onChange={(e) => setClientName(e.target.value)}
                     placeholder={
-                      clientRucLoading ? 'Consultando en el SRI…' : 'Razón social del proveedor'
+                      clientRucLoading
+                        ? 'Consultando en el SRI…'
+                        : 'Ej. SERVICIOS TÉCNICOS DEL PACÍFICO CÍA. LTDA.'
                     }
-                    className="rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                    className="min-h-[42px] rounded-md border border-slate-300 px-3 py-2 text-sm text-ec-ink focus:border-ec-blue-700 focus:outline-none"
                   />
                 </div>
                 {clientRucStatus && (
-                  <p className="text-xs text-emerald-800">{clientRucStatus.message}</p>
+                  <p
+                    className={`text-xs font-medium ${
+                      clientRucStatus.validChecksum ? 'text-emerald-800' : 'text-ec-red-700'
+                    }`}
+                  >
+                    {clientRucStatus.message}
+                  </p>
                 )}
                 <button
                   type="submit"
                   disabled={creatingClient}
-                  className="inline-flex items-center gap-2 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                  className="inline-flex min-h-[42px] items-center gap-2 rounded-md bg-ec-blue-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-ec-blue-700 disabled:opacity-50"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   {creatingClient ? 'Vinculando…' : 'Registrar RUC independiente'}

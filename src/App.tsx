@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
-import { LogOut } from 'lucide-react';
+import {
+  Briefcase,
+  Building2,
+  ClipboardCheck,
+  FileCheck2,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+} from 'lucide-react';
 import {
   AuthPortalsScreen,
   type AuthSuccessContext,
@@ -8,6 +16,7 @@ import {
 import { AuditKnowledgePanel } from './components/AuditKnowledgePanel.tsx';
 import { ContractExecutionPanel } from './components/ContractExecutionPanel.tsx';
 import { EntityRolesPanel } from './components/EntityRolesPanel.tsx';
+import { ExecutiveClosurePanel } from './components/ExecutiveClosurePanel.tsx';
 import { FailureAnalyticsPanel } from './components/FailureAnalyticsPanel.tsx';
 import { FederationConsentPanel } from './components/FederationConsentPanel.tsx';
 import { InternalPolicySimplificationPanel } from './components/InternalPolicySimplificationPanel.tsx';
@@ -40,7 +49,8 @@ import {
 } from './types/workspace.ts';
 
 const SECTION_LABELS: Record<WorkspaceSection, string> = {
-  mode: 'Entorno y Modalidad',
+  closure: 'Dashboard Ejecutivo 360°, Expediente Foliado CGE y Cierre',
+  mode: 'Entorno, Perfil y Modalidad',
   roles: 'Consola Central de Roles y Delegación',
   governance: 'Gobernanza de Roles, Lectura Contextual y Consolidación LOPDP',
   analytics: 'Seguimiento, Analítica de Fallos y Mejores Prácticas',
@@ -77,6 +87,7 @@ export default function App() {
   const [selectedOrgId, setSelectedOrgId] = useState<number | null | undefined>(undefined);
   const [selectedRole, setSelectedRole] = useState<string>('ADMINISTRADOR_CONTRATO');
   const [pendingProcessId, setPendingProcessId] = useState<number | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const isAuthenticated = Boolean(localSession || firebaseUser);
 
@@ -230,8 +241,11 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
-        Verificando sesión…
+      <div className="flex min-h-screen flex-col bg-ec-canvas">
+        <div className="ec-tricolor-strip" aria-hidden="true" />
+        <div className="flex flex-1 items-center justify-center text-sm text-slate-600">
+          Verificando sesión…
+        </div>
       </div>
     );
   }
@@ -247,12 +261,35 @@ export default function App() {
     firebaseUser?.email ||
     'Usuario';
 
+  const activeMode = workspace?.activeContext.mode;
+  const isSupplierMode = activeMode === 'SUPPLIER' || activeMode === 'CONSULTANT_MULTI_RUC';
+
+  const mobileQuickNav: Array<{
+    id: WorkspaceSection;
+    label: string;
+    icon: typeof ClipboardCheck;
+  }> = isSupplierMode
+    ? [
+        { id: 'supplier', label: 'Pliegos', icon: ClipboardCheck },
+        { id: 'onboarding', label: 'Documentos', icon: FileCheck2 },
+        { id: 'mode', label: 'RUCs', icon: Building2 },
+        { id: 'closure', label: 'Resumen', icon: LayoutDashboard },
+      ]
+    : [
+        { id: 'closure', label: 'Resumen', icon: LayoutDashboard },
+        { id: 'processes', label: 'Expedientes', icon: Briefcase },
+        { id: 'onboarding', label: 'Documentos', icon: FileCheck2 },
+        { id: 'mode', label: 'Entorno', icon: Building2 },
+      ];
+
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900 lg:flex-row">
+    <div className="flex min-h-screen flex-col bg-ec-canvas text-ec-ink lg:flex-row">
       {workspace && (
         <WorkspaceSidebar
           data={workspace}
           activeSection={activeSection}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
           onSelectSection={setActiveSection}
           onChangeMode={handleChangeMode}
           onChangeOrg={handleChangeOrg}
@@ -260,17 +297,34 @@ export default function App() {
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between gap-4 border-b border-slate-200 bg-white px-6 py-3.5">
-          <div className="truncate text-sm text-slate-600">
-            <span>{workspace ? MODE_LABELS[workspace.activeContext.mode] : appConfig.appName}</span>
-            <span className="mx-2 text-slate-300" aria-hidden="true">
-              /
-            </span>
-            <span className="font-medium text-slate-900">{SECTION_LABELS[activeSection]}</span>
+        <div className="ec-tricolor-strip lg:hidden" aria-hidden="true" />
+        <header className="flex items-center justify-between gap-3 border-b border-ec-border bg-white px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {workspace && (
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Abrir menú de navegación"
+                className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md border border-ec-border bg-ec-blue-50 text-ec-blue-900 hover:bg-ec-blue-100 lg:hidden"
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+            )}
+            <div className="min-w-0 truncate text-sm text-slate-600">
+              <span className="hidden sm:inline">
+                {workspace ? MODE_LABELS[workspace.activeContext.mode] : appConfig.appName}
+              </span>
+              <span className="mx-2 hidden text-slate-300 sm:inline" aria-hidden="true">
+                /
+              </span>
+              <span className="font-semibold text-ec-blue-950">
+                {SECTION_LABELS[activeSection]}
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden text-xs text-slate-600 sm:inline whitespace-nowrap">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span className="hidden text-xs font-medium text-slate-600 sm:inline whitespace-nowrap">
               {displayName}
             </span>
             {localSession && (
@@ -278,7 +332,7 @@ export default function App() {
                 type="button"
                 onClick={() => void logOutAllDevices()}
                 title="Cerrar sesión en todos tus dispositivos"
-                className="hidden rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 md:inline-flex whitespace-nowrap shrink-0"
+                className="hidden min-h-[38px] items-center rounded-md border border-ec-border bg-ec-canvas px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-ec-blue-50 hover:text-ec-blue-900 md:inline-flex whitespace-nowrap shrink-0"
               >
                 Cerrar todas
               </button>
@@ -286,23 +340,23 @@ export default function App() {
             <button
               type="button"
               onClick={() => void logOut()}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-ec-border bg-white px-3 py-1.5 text-xs font-semibold text-ec-blue-900 hover:bg-ec-blue-50 whitespace-nowrap shrink-0"
             >
               <LogOut className="h-3.5 w-3.5" />
-              Salir
+              <span>Salir</span>
             </button>
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8">
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 pb-20 sm:px-6 lg:px-8 lg:py-8 lg:pb-8">
           {noticeMessage && (
-            <div className="mb-6 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            <div className="mb-6 rounded-lg border border-ec-gold-200 bg-ec-gold-50 px-4 py-3 text-sm text-ec-gold-700">
               {noticeMessage}
             </div>
           )}
 
           {errorMessage && (
-            <div className="mb-6 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+            <div className="mb-6 rounded-lg border border-ec-red-200 bg-ec-red-50 px-4 py-3 text-sm text-ec-red-700">
               {errorMessage}
             </div>
           )}
@@ -315,6 +369,12 @@ export default function App() {
             </div>
           ) : workspace ? (
             <>
+              {activeSection === 'closure' && (
+                <ExecutiveClosurePanel
+                  data={workspace}
+                  onNavigateSection={setActiveSection}
+                />
+              )}
               {activeSection === 'mode' && (
                 <ModeAndOrgPanel
                   data={workspace}
@@ -377,6 +437,36 @@ export default function App() {
             </>
           ) : null}
         </main>
+
+        {/* Barra táctil inferior compacta solo para teléfonos y tabletas (< lg) */}
+        {workspace && (
+          <nav
+            aria-label="Accesos rápidos móviles"
+            className="fixed inset-x-0 bottom-0 z-30 grid h-14 grid-cols-4 border-t border-ec-border bg-white lg:hidden"
+          >
+            {mobileQuickNav.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveSection(item.id)}
+                  className={`flex flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium transition-colors ${
+                    isActive
+                      ? 'bg-ec-blue-50 font-semibold text-ec-blue-900'
+                      : 'text-slate-600 hover:text-ec-blue-900'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 ${isActive ? 'text-ec-blue-900' : 'text-slate-500'}`}
+                  />
+                  <span className="truncate whitespace-nowrap">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </div>
     </div>
   );

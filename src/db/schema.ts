@@ -340,6 +340,43 @@ export const precontractualRecommendationEnum = pgEnum('precontractual_recommend
   'CANCELAR_ART34',
 ]);
 
+// Bloque 13: Cierre Productivo — Modificaciones (Arts. 85-89), Terminación (Arts. 92-95) y Expediente Foliado CGE
+export const contractModificationTypeEnum = pgEnum("contract_modification_type", [
+  "CONTRATO_COMPLEMENTARIO",
+  "DIFERENCIA_CANTIDADES",
+  "ORDEN_TRABAJO_COSTO_MAS_PORCENTAJE",
+  "PRORROGA_PLAZO",
+  "SUSPENSION_PLAZO",
+]);
+
+export const contractModificationStatusEnum = pgEnum("contract_modification_status", [
+  "DRAFT",
+  "APPROVED",
+  "REJECTED_OVER_CAP",
+  "EXECUTED",
+]);
+
+export const contractTerminationTypeEnum = pgEnum("contract_termination_type", [
+  "CUMPLIMIENTO_OBLIGACIONES",
+  "MUTUO_ACUERDO",
+  "SENTENCIA_LAUDO",
+  "UNILATERAL_ENTIDAD",
+]);
+
+export const contractTerminationStatusEnum = pgEnum("contract_termination_status", [
+  "NOTICE_10_DAYS_ISSUED",
+  "IN_LIQUIDATION",
+  "RESOLVED",
+  "ARCHIVED",
+]);
+
+export const dossierIntegrityStatusEnum = pgEnum("dossier_integrity_status", [
+  "VERIFIED_INTACT",
+  "WARNING_INCOMPLETE",
+  "TAMPER_DETECTED",
+]);
+
+
 // ============================================================================
 // 1. IDENTIDAD, SESIONES REVOCABLES Y MULTI-TENANCY CONFIGURABLE POR ENTIDAD
 // ============================================================================
@@ -1977,6 +2014,139 @@ export const precontractualQualificationActs = pgTable(
 );
 
 // ============================================================================
+// 18. BLOQUE 13: MODIFICACIONES (ARTS. 85-89), TERMINACIÓN (ARTS. 92-95) Y EXPEDIENTE FOLIADO CGE
+// ============================================================================
+
+export const contractModifications = pgTable(
+  "contract_modifications",
+  {
+    id: serial("id").primaryKey(),
+    processId: integer("process_id")
+      .references(() => processes.id, { onDelete: "cascade" })
+      .notNull(),
+    organizationId: integer("organization_id").references(() => organizations.id, {
+      onDelete: "set null",
+    }),
+    modificationNumber: text("modification_number").notNull(),
+    modificationType: contractModificationTypeEnum("modification_type").notNull(),
+    legalCitation: text("legal_citation").notNull(),
+    originalBudgetUsd: numeric("original_budget_usd", { precision: 14, scale: 2 }).notNull(),
+    deltaAmountUsd: numeric("delta_amount_usd", { precision: 14, scale: 2 })
+      .notNull()
+      .default("0.00"),
+    cumulativePct: numeric("cumulative_pct", { precision: 6, scale: 2 }).notNull().default("0.00"),
+    legalCapPct: numeric("legal_cap_pct", { precision: 6, scale: 2 }).notNull().default("8.00"),
+    exceedsLegalCap: boolean("exceeds_legal_cap").notNull().default(false),
+    deltaDays: integer("delta_days").notNull().default(0),
+    justification: text("justification").notNull(),
+    budgetCertNumber: text("budget_cert_number"),
+    guaranteeReinforcementRequired: boolean("guarantee_reinforcement_required")
+      .notNull()
+      .default(false),
+    status: contractModificationStatusEnum("status").notNull().default("DRAFT"),
+    sha256Hash: text("sha256_hash").notNull(),
+    createdByUserId: integer("created_by_user_id")
+      .references(() => users.id)
+      .notNull(),
+    approvedByUserId: integer("approved_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    approvedAt: timestamp("approved_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_contract_mod_number").on(table.processId, table.modificationNumber),
+    index("idx_contract_mods_process").on(table.processId, table.status),
+  ],
+);
+
+export const contractTerminations = pgTable(
+  "contract_terminations",
+  {
+    id: serial("id").primaryKey(),
+    processId: integer("process_id")
+      .references(() => processes.id, { onDelete: "cascade" })
+      .notNull(),
+    organizationId: integer("organization_id").references(() => organizations.id, {
+      onDelete: "set null",
+    }),
+    terminationNumber: text("termination_number").notNull(),
+    terminationType: contractTerminationTypeEnum("termination_type").notNull(),
+    legalCitation: text("legal_citation").notNull(),
+    causalSummary: text("causal_summary").notNull(),
+    priorNoticeIssuedAt: timestamp("prior_notice_issued_at"),
+    priorNoticeDueAt: timestamp("prior_notice_due_at"),
+    contractorDefenseText: text("contractor_defense_text"),
+    economicLiquidationSummary: text("economic_liquidation_summary").notNull().default(""),
+    pendingBalanceUsd: numeric("pending_balance_usd", { precision: 14, scale: 2 })
+      .notNull()
+      .default("0.00"),
+    penaltiesAppliedUsd: numeric("penalties_applied_usd", { precision: 14, scale: 2 })
+      .notNull()
+      .default("0.00"),
+    executeGuarantees: boolean("execute_guarantees").notNull().default(false),
+    notifySercopIncumplido: boolean("notify_sercop_incumplido").notNull().default(false),
+    resolutionNumber: text("resolution_number"),
+    status: contractTerminationStatusEnum("status").notNull().default("IN_LIQUIDATION"),
+    sha256Hash: text("sha256_hash").notNull(),
+    issuedByUserId: integer("issued_by_user_id")
+      .references(() => users.id)
+      .notNull(),
+    resolvedAt: timestamp("resolved_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_contract_term_number").on(table.processId, table.terminationNumber),
+    index("idx_contract_terms_process").on(table.processId, table.status),
+  ],
+);
+
+export interface FoliatedDossierItem {
+  folioNumber: number;
+  phase: "PREPARATORIA" | "PRECONTRACTUAL" | "GOBERNANZA_SOD" | "CONTRACTUAL" | "CIERRE_CGE";
+  sourceType: string;
+  documentCode: string;
+  title: string;
+  recordedAt: string;
+  sha256Hash: string;
+  chainVerified: boolean;
+  verificationNote: string;
+}
+
+export const electronicDossierExports = pgTable(
+  "electronic_dossier_exports",
+  {
+    id: serial("id").primaryKey(),
+    processId: integer("process_id")
+      .references(() => processes.id, { onDelete: "cascade" })
+      .notNull(),
+    organizationId: integer("organization_id").references(() => organizations.id, {
+      onDelete: "set null",
+    }),
+    folioCode: text("folio_code").notNull(),
+    totalFolios: integer("total_folios").notNull().default(0),
+    verifiedHashesCount: integer("verified_hashes_count").notNull().default(0),
+    brokenChainCount: integer("broken_chain_count").notNull().default(0),
+    integrityStatus: dossierIntegrityStatusEnum("integrity_status")
+      .notNull()
+      .default("VERIFIED_INTACT"),
+    manifestJson: jsonb("manifest_json").$type<FoliatedDossierItem[]>().notNull().default([]),
+    rootMerkleSha256: text("root_merkle_sha256").notNull(),
+    exportedByUserId: integer("exported_by_user_id")
+      .references(() => users.id)
+      .notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_dossier_export_code").on(table.processId, table.folioCode),
+    index("idx_dossier_exports_process").on(table.processId, table.createdAt),
+  ],
+);
+
+
+// ============================================================================
 // RELACIONES DRIZZLE
 // ============================================================================
 
@@ -2055,6 +2225,9 @@ export const processesRelations = relations(processes, ({ one, many }) => ({
   precontractualBids: many(precontractualBids),
   precontractualConvalidations: many(precontractualConvalidations),
   precontractualQualificationActs: many(precontractualQualificationActs),
+  contractModifications: many(contractModifications),
+  contractTerminations: many(contractTerminations),
+  electronicDossierExports: many(electronicDossierExports),
 }));
 
 export const pacItemsRelations = relations(pacItems, ({ one, many }) => ({

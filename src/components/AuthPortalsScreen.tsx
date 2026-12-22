@@ -9,12 +9,12 @@ import {
   KeyRound,
   Loader2,
   LogIn,
-  Scale,
   Search,
   ShieldCheck,
   Store,
   UserPlus,
 } from 'lucide-react';
+import { Contrata360Mark } from './BrandMark.tsx';
 import { appConfig } from '../lib/config.ts';
 import {
   isGoogleSsoAvailable,
@@ -452,14 +452,13 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-6 px-6 py-4">
+    <div className="min-h-screen bg-ec-canvas text-ec-ink">
+      <div className="ec-tricolor-strip" aria-hidden="true" />
+      <header className="border-b border-ec-border bg-white">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:gap-8 sm:px-6">
           <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-md bg-slate-900 text-white">
-              <Scale className="h-4 w-4" />
-            </div>
-            <span className="text-lg font-bold tracking-tight text-slate-900">
+            <Contrata360Mark className="h-8 w-8 shrink-0" />
+            <span className="text-lg font-bold tracking-tight text-ec-blue-950">
               {appConfig.appName}
             </span>
           </div>
@@ -475,8 +474,8 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
                 }}
                 className={`whitespace-nowrap shrink-0 transition-colors ${
                   selectedPortal === portal.id
-                    ? 'font-semibold text-slate-900'
-                    : 'hover:text-slate-900'
+                    ? 'font-semibold text-ec-blue-900 underline decoration-ec-gold-500 decoration-2 underline-offset-8'
+                    : 'hover:text-ec-blue-900'
                 }`}
               >
                 {portal.shortLabel}
@@ -484,57 +483,39 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
             ))}
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center shrink-0">
             <button
               type="button"
               onClick={() => {
-                setAuthTab('login');
+                setAuthTab(authTab === 'login' ? 'register' : 'login');
                 setErrorMessage(null);
               }}
-              className={`rounded-md px-3.5 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
-                authTab === 'login'
-                  ? 'bg-slate-900 text-white'
-                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-              }`}
+              className="min-h-[40px] rounded-md bg-ec-blue-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-ec-blue-700 whitespace-nowrap shrink-0"
             >
-              Iniciar sesión
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthTab('register');
-                setErrorMessage(null);
-              }}
-              className={`rounded-md px-3.5 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
-                authTab === 'register'
-                  ? 'bg-slate-900 text-white'
-                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-              }`}
-            >
-              Crear cuenta
+              {authTab === 'login' ? 'Crear cuenta' : 'Iniciar sesión'}
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-6 py-10">
+      <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
         <div className="max-w-3xl">
-          <p className="font-mono text-xs uppercase tracking-wider text-slate-500">
+          <p className="text-xs font-semibold text-ec-blue-700">
             Contratación Pública Ecuador · LOSNCP · DE 193 · DE 461
           </p>
-          <h1 className="mt-2 text-3xl font-bold tracking-tight text-slate-900 [text-wrap:balance]">
+          <h1 className="mt-2 text-2xl font-bold tracking-tight text-ec-blue-950 [text-wrap:balance] sm:text-3xl">
             Elige cómo ingresar a {appConfig.appName}
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-slate-600">
-            Control normativo, coordinación entre áreas y gestión de ofertas en una sola plataforma
-            diseñada para entidades públicas, funcionarios y proveedores del Estado.
+            Control normativo, coordinación entre áreas y preparación guiada de ofertas en una sola
+            plataforma diseñada para entidades públicas, funcionarios y proveedores del Estado.
           </p>
         </div>
 
         {/* Selector de accesos comerciales */}
         <section
           aria-label="Tipos de acceso"
-          className={`mt-8 grid gap-4 ${entityPortalEnabled ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}
+          className={`mt-6 grid gap-4 sm:mt-8 ${entityPortalEnabled ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}
         >
           {visiblePortals.map((portal) => {
             const Icon = portal.icon;
@@ -549,25 +530,25 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
                 }}
                 className={`flex flex-col justify-between rounded-lg border p-5 text-left transition-colors ${
                   isSelected
-                    ? 'border-slate-900 bg-white ring-1 ring-slate-900'
-                    : 'border-slate-200 bg-white hover:border-slate-400'
+                    ? 'border-ec-blue-900 bg-ec-blue-50/70 ring-1 ring-ec-blue-900'
+                    : 'border-ec-border bg-white hover:border-ec-blue-700/50'
                 }`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <Icon
-                      className={`h-5 w-5 ${isSelected ? 'text-slate-900' : 'text-slate-400'}`}
-                    />
+                      className={`h-5 w-5 ${isSelected ? 'text-ec-blue-900' : 'text-slate-400'}`}
+                      />
                   </div>
-                  <h2 className="mt-3 text-base font-semibold text-slate-900">{portal.title}</h2>
+                  <h2 className="mt-3 text-base font-semibold text-ec-blue-950">{portal.title}</h2>
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-600">{portal.subtitle}</p>
                 </div>
-                <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs font-medium">
-                  <span className={isSelected ? 'text-slate-900' : 'text-slate-500'}>
-                    {isSelected ? 'Seleccionado' : 'Seleccionar'}
+                <div className="mt-4 flex items-center justify-between border-t border-ec-border/70 pt-3 text-xs font-semibold">
+                  <span className={isSelected ? 'text-ec-blue-900' : 'text-slate-500'}>
+                    {isSelected ? 'Portal seleccionado' : 'Seleccionar acceso'}
                   </span>
                   <ArrowRight
-                    className={`h-3.5 w-3.5 ${isSelected ? 'text-slate-900' : 'text-slate-400'}`}
+                    className={`h-3.5 w-3.5 ${isSelected ? 'text-ec-blue-900' : 'text-slate-400'}`}
                   />
                 </div>
               </button>
@@ -577,27 +558,27 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
 
         {/* Formulario + información comercial */}
         <section className="mt-8 grid gap-8 lg:grid-cols-12">
-          <div className="rounded-lg border border-slate-200 bg-white p-6 lg:col-span-7">
-            <div className="border-b border-slate-200 pb-4">
-              <p className="text-xs font-medium text-slate-500">
+          <div className="rounded-lg border border-ec-border bg-white p-5 sm:p-6 lg:col-span-7">
+            <div className="border-b border-ec-border pb-4">
+              <p className="text-xs font-medium text-ec-blue-700">
                 {authTab === 'register' ? 'Registro de cuenta' : 'Acceso a tu cuenta'}
               </p>
-              <h2 className="mt-1 text-lg font-semibold text-slate-900">
+              <h2 className="mt-1 text-lg font-semibold text-ec-blue-950">
                 {activePortalDef.title}
               </h2>
             </div>
 
-            <div className="mt-4 flex gap-6 border-b border-slate-200 text-sm">
+            <div className="mt-4 flex gap-6 border-b border-ec-border text-sm">
               <button
                 type="button"
                 onClick={() => {
                   setAuthTab('login');
                   setErrorMessage(null);
                 }}
-                className={`inline-flex items-center gap-1.5 pb-2.5 font-medium transition-colors ${
+                className={`inline-flex min-h-[42px] items-center gap-1.5 pb-2 font-semibold transition-colors whitespace-nowrap ${
                   authTab === 'login'
-                    ? 'border-b-2 border-slate-900 text-slate-900'
-                    : 'text-slate-500 hover:text-slate-800'
+                    ? 'border-b-2 border-ec-blue-900 text-ec-blue-900'
+                    : 'text-slate-500 hover:text-ec-blue-900'
                 }`}
               >
                 <LogIn className="h-4 w-4" />
@@ -609,10 +590,10 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
                   setAuthTab('register');
                   setErrorMessage(null);
                 }}
-                className={`inline-flex items-center gap-1.5 pb-2.5 font-medium transition-colors ${
+                className={`inline-flex min-h-[42px] items-center gap-1.5 pb-2 font-semibold transition-colors whitespace-nowrap ${
                   authTab === 'register'
-                    ? 'border-b-2 border-slate-900 text-slate-900'
-                    : 'text-slate-500 hover:text-slate-800'
+                    ? 'border-b-2 border-ec-blue-900 text-ec-blue-900'
+                    : 'text-slate-500 hover:text-ec-blue-900'
                 }`}
               >
                 <UserPlus className="h-4 w-4" />
@@ -621,7 +602,7 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
             </div>
 
             {errorMessage && (
-              <div className="mt-4 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+              <div className="mt-4 rounded-md border border-ec-red-200 bg-ec-red-50 px-4 py-3 text-sm text-ec-red-700">
                 {errorMessage}
               </div>
             )}
@@ -764,15 +745,15 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
                           maxLength={13}
                           value={supplierRuc}
                           onChange={(e) => setSupplierRuc(e.target.value.replace(/\D/g, ''))}
-                          placeholder="0990004196001"
-                          className="w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums focus:border-slate-900 focus:outline-none"
+                          placeholder="Ej. 0992458123001"
+                          className="min-h-[42px] w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm tabular-nums focus:border-ec-blue-700 focus:outline-none"
                         />
                         <button
                           type="button"
                           disabled={supplierRuc.length !== 13 || supplierRucLoading}
                           onClick={() => void verifyIdentification(supplierRuc, 'SUPPLIER_RUC')}
                           title="Verificar RUC en el SRI"
-                          className="inline-flex shrink-0 items-center justify-center rounded-md border border-slate-300 bg-slate-50 px-2.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                          className="inline-flex min-h-[42px] min-w-[42px] shrink-0 items-center justify-center rounded-md border border-ec-border bg-ec-blue-50 px-2.5 text-ec-blue-900 hover:bg-ec-blue-100 disabled:opacity-50"
                         >
                           {supplierRucLoading ? (
                             <Loader2 className="h-4 w-4 animate-spin" />
@@ -781,6 +762,9 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
                           )}
                         </button>
                       </div>
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Al completar los 13 dígitos consultamos el SRI y autocompletamos tus datos.
+                      </p>
                     </div>
                     <div>
                       <label className="block text-xs font-medium text-slate-700">
@@ -794,9 +778,9 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
                         placeholder={
                           supplierRucLoading
                             ? 'Consultando en el SRI…'
-                            : 'Se completa automáticamente con el RUC'
+                            : 'Ej. CONSTRUCTORA ANDINA S.A. (autocompletado SRI)'
                         }
-                        className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+                        className="mt-1 min-h-[42px] w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-ec-blue-700 focus:outline-none"
                       />
                     </div>
                   </div>
@@ -971,7 +955,7 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-md bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md bg-ec-blue-900 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-ec-blue-700 disabled:opacity-60"
                 >
                   {authTab === 'register' ? (
                     <>
@@ -989,12 +973,12 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
             </form>
 
             {showGoogleButton && (
-              <div className="mt-5 border-t border-slate-200 pt-5">
+              <div className="mt-5 border-t border-ec-border pt-5">
                 <button
                   type="button"
                   disabled={submitting}
                   onClick={() => void handleGoogleSignIn()}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-md border border-slate-300 bg-white px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-ec-border bg-white px-4 py-2.5 text-sm font-medium text-ec-blue-950 hover:bg-ec-blue-50 disabled:opacity-60"
                 >
                   Continuar con Google
                 </button>
@@ -1004,14 +988,14 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
 
           <aside className="space-y-6 lg:col-span-5">
             <div>
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                <ShieldCheck className="h-4 w-4 text-slate-700" />
+              <div className="flex items-center gap-2 text-xs font-semibold text-ec-blue-700">
+                <ShieldCheck className="h-4 w-4 text-ec-blue-900" />
                 <span>Qué incluye este acceso</span>
               </div>
-              <h3 className="mt-2 text-base font-semibold text-slate-900">
+              <h3 className="mt-2 text-base font-semibold text-ec-blue-950">
                 {activePortalDef.title}
               </h3>
-              <ul className="mt-4 space-y-3 border-t border-slate-200 pt-4">
+              <ul className="mt-4 space-y-3 border-t border-ec-border pt-4">
                 {activePortalDef.highlights.map((item) => (
                   <li key={item} className="flex items-start gap-2.5 text-sm text-slate-700">
                     <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
@@ -1021,8 +1005,8 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
               </ul>
             </div>
 
-            <div className="border-t border-slate-200 pt-5">
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            <div className="border-t border-ec-border pt-5">
+              <p className="text-xs font-semibold text-ec-blue-700">
                 Control de acceso y privacidad
               </p>
               <p className="mt-2 text-sm leading-relaxed text-slate-600">
@@ -1030,13 +1014,13 @@ export function AuthPortalsScreen({ onAuthenticated }: AuthPortalsScreenProps) {
               </p>
             </div>
 
-            <div className="border-t border-slate-200 pt-5">
-              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Verificación oficial automática
+            <div className="border-t border-ec-border pt-5">
+              <p className="text-xs font-semibold text-ec-blue-700">
+                Verificación oficial automática (SRI)
               </p>
               <p className="mt-2 text-xs leading-relaxed text-slate-600">
                 Al digitar un número de cédula o RUC ecuatoriano, {appConfig.appName} valida su
-                estructura y consulta los datos públicos del SRI para agilizar el registro y reducir
+                dígito verificador y consulta el catastro del SRI para agilizar el registro y evitar
                 errores de digitación.
               </p>
             </div>
