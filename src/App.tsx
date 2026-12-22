@@ -15,6 +15,8 @@ import { ModeAndOrgPanel } from './components/ModeAndOrgPanel.tsx';
 import { NormativeCpcPanel } from './components/NormativeCpcPanel.tsx';
 import { OnboardingPanel } from './components/OnboardingPanel.tsx';
 import { PlansPanel } from './components/PlansPanel.tsx';
+import { PreparatoryPlanningPanel } from './components/PreparatoryPlanningPanel.tsx';
+import { PrecontractualCommissionPanel } from './components/PrecontractualCommissionPanel.tsx';
 import { ProcessesPanel } from './components/ProcessesPanel.tsx';
 import { RadarPanel } from './components/RadarPanel.tsx';
 import { SupplierWorkspacePanel } from './components/SupplierWorkspacePanel.tsx';
@@ -47,14 +49,14 @@ const SECTION_LABELS: Record<WorkspaceSection, string> = {
   onboarding: 'Onboarding Documental',
   normative: 'Motor Normativo, CPC Nivel 9 y GEN',
   radar: 'Radar Anti-Fraccionamiento y Recurrencia DE 193',
+  planning: 'Planificación PAC (Art. 22), Estudio de Mercado (Art. 149) y Alertas',
+  precontractual: 'Comisión Técnica, Aclaraciones (Art. 72), Convalidación (Art. 79) y Calificación',
   processes: 'Expedientes Multi-Área, SoD y Doble Reloj',
   contracts: 'Ejecución Contractual Bilateral, Garantías y DE 461',
   templates: 'Plantillas Institucionales (.docx) y Antivirus Normativo',
   audit: 'Auditoría CGE y Banco de Buenas Prácticas',
   plans: 'Planes y Permisos',
-  planning: 'Fase Preparatoria (PAC / Estudio de Mercado)',
 };
-
 
 export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
@@ -350,6 +352,15 @@ export default function App() {
                 />
               )}
               {activeSection === 'radar' && <RadarPanel data={workspace} />}
+              {activeSection === 'planning' && (
+                <PreparatoryPlanningPanel
+                  data={workspace}
+                  onNavigateSection={setActiveSection}
+                />
+              )}
+              {activeSection === 'precontractual' && (
+                <PrecontractualCommissionPanel data={workspace} />
+              )}
               {activeSection === 'processes' && (
                 <ProcessesPanel
                   data={workspace}

@@ -10,6 +10,7 @@ import {
   FileCode2,
   FileSignature,
   FolderArchive,
+  Gavel,
   GitMerge,
   Layers,
   Radar,
@@ -35,6 +36,7 @@ export type WorkspaceSection =
   | 'normative'
   | 'radar'
   | 'planning'
+  | 'precontractual'
   | 'processes'
   | 'contracts'
   | 'templates'
@@ -134,6 +136,15 @@ export function WorkspaceSidebar({
           : 'PAC, Mercado y Alertas',
       icon: CalendarRange,
       meta: 'Art. 22/149',
+    },
+    {
+      id: 'precontractual',
+      label:
+        mode === 'SUPPLIER' || mode === 'CONSULTANT_MULTI_RUC'
+          ? 'Aclaraciones y Art. 79'
+          : 'Comisión y Calificación',
+      icon: Gavel,
+      meta: 'Art. 72/79',
     },
     {
       id: 'processes',

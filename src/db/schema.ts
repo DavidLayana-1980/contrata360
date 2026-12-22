@@ -304,6 +304,42 @@ export const marketComplianceStatusEnum = pgEnum('market_compliance_status', [
   'ALERTA_DISPERSION',
 ]);
 
+// Bloque 12: Fase Precontractual Bilateral (Comisión Técnica Art. 18, Preguntas Art. 72, Convalidación Art. 79 y Calificación Arts. 32-33)
+export const qaStatusEnum = pgEnum('qa_status', [
+  'PENDING',
+  'ANSWERED',
+  'CLARIFIED_OFICIO',
+]);
+
+export const convalidationErrorClassEnum = pgEnum('convalidation_error_class', [
+  'ERROR_FORMA_CONVALIDABLE',
+  'ERROR_FONDO_NO_CONVALIDABLE',
+]);
+
+export const convalidationStatusEnum = pgEnum('convalidation_status', [
+  'REQUESTED',
+  'RESPONDED',
+  'ACCEPTED',
+  'REJECTED_UNCORRECTED',
+  'EXPIRED',
+]);
+
+export const precontractualBidStatusEnum = pgEnum('precontractual_bid_status', [
+  'RECEIVED',
+  'IN_CONVALIDATION',
+  'QUALIFIED',
+  'DISQUALIFIED',
+  'RECOMMENDED_AWARD',
+]);
+
+export const precontractualRecommendationEnum = pgEnum('precontractual_recommendation', [
+  'ADJUDICAR',
+  'DECLARAR_DESIERTO_SIN_OFERTAS',
+  'DECLARAR_DESIERTO_INHABILITADOS',
+  'DECLARAR_DESIERTO_INCONVENIENTE',
+  'CANCELAR_ART34',
+]);
+
 // ============================================================================
 // 1. IDENTIDAD, SESIONES REVOCABLES Y MULTI-TENANCY CONFIGURABLE POR ENTIDAD
 // ============================================================================
@@ -938,7 +974,7 @@ export const bidAnalyses = pgTable(
       .notNull()
       .default([]),
     evaluationParamsJson: jsonb('evaluation_params_json')
-    .$type<Array<Record<string, unknown>>>()
+      .$type<Array<Record<string, unknown>>>()
       .notNull()
       .default([]),
     riskAlertsJson: jsonb('risk_alerts_json')
@@ -1766,6 +1802,181 @@ export const alertAcknowledgements = pgTable(
 );
 
 // ============================================================================
+// 17. BLOQUE 12: FASE PRECONTRACTUAL BILATERAL (PREGUNTAS ART. 72, CONVALIDACIÓN ART. 79, CALIFICACIÓN Y ADJUDICACIÓN)
+// ============================================================================
+
+export const precontractualQuestions = pgTable(
+  'precontractual_questions',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    questionNumber: integer('question_number').notNull(),
+    askedByLabel: text('asked_by_label').notNull().default('Oferente interesado (SOCE)'),
+    askedByRuc: text('asked_by_ruc'),
+    askedByUserId: integer('asked_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    category: text('category').notNull().default('TECNICA'), // TECNICA | LEGAL | ECONOMICA | PLAZOS | GARANTIAS
+    questionText: text('question_text').notNull(),
+    answerText: text('answer_text'),
+    modifiesObjectWarning: boolean('modifies_object_warning').notNull().default(false),
+    status: qaStatusEnum('status').notNull().default('PENDING'),
+    answeredByUserId: integer('answered_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    answeredAt: timestamp('answered_at'),
+    sha256Hash: text('sha256_hash').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_precontractual_q_num').on(table.processId, table.questionNumber),
+    index('idx_precontractual_q_process').on(table.processId, table.status),
+  ],
+);
+
+export const precontractualBids = pgTable(
+  'precontractual_bids',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    supplierRuc: text('supplier_ruc').notNull(),
+    supplierName: text('supplier_name').notNull(),
+    bidCode: text('bid_code').notNull(),
+    submittedAt: timestamp('submitted_at').defaultNow().notNull(),
+    economicOfferUsd: numeric('economic_offer_usd', { precision: 14, scale: 2 }).notNull(),
+    vaeDeclaredPct: numeric('vae_declared_pct', { precision: 6, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    meetsIntegrity: boolean('meets_integrity').notNull().default(true),
+    meetsTechnical: boolean('meets_technical').notNull().default(true),
+    meetsExperience: boolean('meets_experience').notNull().default(true),
+    meetsFinancial: boolean('meets_financial').notNull().default(true),
+    meetsVaeThreshold: boolean('meets_vae_threshold').notNull().default(true),
+    technicalScore: numeric('technical_score', { precision: 6, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    economicScore: numeric('economic_score', { precision: 6, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    vaeBonusScore: numeric('vae_bonus_score', { precision: 6, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    totalScore: numeric('total_score', { precision: 6, scale: 2 }).notNull().default('0.00'),
+    status: precontractualBidStatusEnum('status').notNull().default('RECEIVED'),
+    disqualificationReason: text('disqualification_reason'),
+    evaluationNotes: text('evaluation_notes').notNull().default(''),
+    evaluatedByUserId: integer('evaluated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    evaluatedAt: timestamp('evaluated_at'),
+    integritySha256: text('integrity_sha256').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_precontractual_bid_proc_ruc').on(table.processId, table.supplierRuc),
+    index('idx_precontractual_bids_process').on(table.processId, table.status),
+  ],
+);
+
+export const precontractualConvalidations = pgTable(
+  'precontractual_convalidations',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    bidId: integer('bid_id')
+      .references(() => precontractualBids.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    convalidationNumber: text('convalidation_number').notNull(),
+    errorClass: convalidationErrorClassEnum('error_class')
+      .notNull()
+      .default('ERROR_FORMA_CONVALIDABLE'),
+    legalBasis: text('legal_basis').notNull().default('RGLOSNCP Art. 79 (Convalidación de errores de forma)'),
+    defectDescription: text('defect_description').notNull(),
+    requiredEvidence: text('required_evidence').notNull(),
+    businessDaysGranted: integer('business_days_granted').notNull().default(2),
+    dueAt: timestamp('due_at').notNull(),
+    status: convalidationStatusEnum('status').notNull().default('REQUESTED'),
+    supplierResponseText: text('supplier_response_text'),
+    supplierEvidenceRef: text('supplier_evidence_ref'),
+    respondedAt: timestamp('responded_at'),
+    commissionDecisionNote: text('commission_decision_note'),
+    decidedByUserId: integer('decided_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    decidedAt: timestamp('decided_at'),
+    sha256Hash: text('sha256_hash').notNull(),
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_precontractual_conv_process').on(table.processId, table.status),
+    index('idx_precontractual_conv_bid').on(table.bidId),
+  ],
+);
+
+export const precontractualQualificationActs = pgTable(
+  'precontractual_qualification_acts',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    actNumber: text('act_number').notNull(),
+    commissionChairName: text('commission_chair_name').notNull(),
+    commissionMembersJson: jsonb('commission_members_json')
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    recommendation: precontractualRecommendationEnum('recommendation').notNull(),
+    recommendedBidId: integer('recommended_bid_id').references(() => precontractualBids.id, {
+      onDelete: 'set null',
+    }),
+    recommendedSupplierRuc: text('recommended_supplier_ruc'),
+    recommendedSupplierName: text('recommended_supplier_name'),
+    recommendedAmountUsd: numeric('recommended_amount_usd', { precision: 14, scale: 2 }),
+    totalBidsReceived: integer('total_bids_received').notNull().default(0),
+    totalBidsQualified: integer('total_bids_qualified').notNull().default(0),
+    legalMotivation: text('legal_motivation').notNull(),
+    evaluationSnapshotJson: jsonb('evaluation_snapshot_json')
+      .$type<Array<Record<string, unknown>>>()
+      .notNull()
+      .default([]),
+    sha256Hash: text('sha256_hash').notNull(),
+    issuedByUserId: integer('issued_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    issuedAt: timestamp('issued_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_precontractual_act_number').on(table.processId, table.actNumber),
+    index('idx_precontractual_acts_process').on(table.processId, table.issuedAt),
+  ],
+);
+
+// ============================================================================
 // RELACIONES DRIZZLE
 // ============================================================================
 
@@ -1840,6 +2051,10 @@ export const processesRelations = relations(processes, ({ one, many }) => ({
   contractReceptionActs: many(contractReceptionActs),
   pacItems: many(pacItems),
   marketStudies: many(marketStudies),
+  precontractualQuestions: many(precontractualQuestions),
+  precontractualBids: many(precontractualBids),
+  precontractualConvalidations: many(precontractualConvalidations),
+  precontractualQualificationActs: many(precontractualQualificationActs),
 }));
 
 export const pacItemsRelations = relations(pacItems, ({ one, many }) => ({
@@ -1869,4 +2084,12 @@ export const marketStudiesRelations = relations(marketStudies, ({ one, many }) =
     references: [processes.id],
   }),
   quotes: many(marketStudyQuotes),
+}));
+
+export const precontractualBidsRelations = relations(precontractualBids, ({ one, many }) => ({
+  process: one(processes, {
+    fields: [precontractualBids.processId],
+    references: [processes.id],
+  }),
+  convalidations: many(precontractualConvalidations),
 }));
