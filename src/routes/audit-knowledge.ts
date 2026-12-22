@@ -6,6 +6,9 @@ import { db } from '../db/index.ts';
 import { ensureCatalogSeeded } from '../db/bootstrap-data.ts';
 import {
   auditLogs,
+  contractGuarantees,
+  contractPaymentInstallments,
+  contractReceptionActs,
   knowledgeBankEntries,
   normativeRules,
   organizations,
@@ -19,11 +22,16 @@ import {
 } from '../db/schema.ts';
 import { getOrCreateUser } from '../db/users.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import {
+  buildContractSummary,
+  verifyProcessForensicIntegrity,
+} from '../services/contract-execution.ts';
 import { computeProcessDualClockSummary } from '../services/dual-clock.ts';
 import { assertUserCanAccessOrg, recordAuditEvent } from '../services/entitlements.ts';
 import { PROCEDURE_LABELS, type RecommendedProcedure } from '../services/normative-engine.ts';
 import { AREA_LABELS } from '../services/sod-engine.ts';
 import { buildCleanDocxBuffer } from '../services/template-antivirus.ts';
+import type { GuaranteeStatus } from '../types/contracts.ts';
 
 export const auditKnowledgeRouter = Router();
 
@@ -124,83 +132,114 @@ async function assembleAuditDossier(processId: number) {
     ? await db.select().from(organizations).where(eq(organizations.id, proc.organizationId)).limit(1)
     : [];
 
-  const [participants, tasks, returnsList, docs, logs] = await Promise.all([
-    db
-      .select({
-        id: processParticipants.id,
-        fullName: users.fullName,
-        email: users.email,
-        sercopCertNumber: users.sercopCertNumber,
-        areaCode: processParticipants.areaCode,
-        processRole: processParticipants.processRole,
-        hasVote: processParticipants.hasVote,
-        sodExceptionApproved: processParticipants.sodExceptionApproved,
-        sodExceptionJustification: processParticipants.sodExceptionJustification,
-        assignedAt: processParticipants.assignedAt,
-      })
-      .from(processParticipants)
-      .innerJoin(users, eq(processParticipants.userId, users.id))
-      .where(eq(processParticipants.processId, proc.id))
-      .orderBy(asc(processParticipants.assignedAt)),
+  const [participants, tasks, returnsList, docs, logs, guarantees, installments, receptionActs] =
+    await Promise.all([
+      db
+        .select({
+          id: processParticipants.id,
+          fullName: users.fullName,
+          email: users.email,
+          sercopCertNumber: users.sercopCertNumber,
+          areaCode: processParticipants.areaCode,
+          processRole: processParticipants.processRole,
+          hasVote: processParticipants.hasVote,
+          sodExceptionApproved: processParticipants.sodExceptionApproved,
+          sodExceptionJustification: processParticipants.sodExceptionJustification,
+          assignedAt: processParticipants.assignedAt,
+        })
+        .from(processParticipants)
+        .innerJoin(users, eq(processParticipants.userId, users.id))
+        .where(eq(processParticipants.processId, proc.id))
+        .orderBy(asc(processParticipants.assignedAt)),
 
-    db
-      .select()
-      .from(processTasks)
-      .where(eq(processTasks.processId, proc.id))
-      .orderBy(asc(processTasks.sequenceOrder)),
+      db
+        .select()
+        .from(processTasks)
+        .where(eq(processTasks.processId, proc.id))
+        .orderBy(asc(processTasks.sequenceOrder)),
 
-    db
-      .select({
-        id: processReturns.id,
-        fromAreaCode: processReturns.fromAreaCode,
-        toAreaCode: processReturns.toAreaCode,
-        category: processReturns.category,
-        ruleCitation: normativeRules.citation,
-        observedField: processReturns.observedField,
-        reason: processReturns.reason,
-        requiredFix: processReturns.requiredFix,
-        extraHoursAdded: processReturns.extraHoursAdded,
-        resolvedAt: processReturns.resolvedAt,
-        createdAt: processReturns.createdAt,
-      })
-      .from(processReturns)
-      .leftJoin(normativeRules, eq(processReturns.normativeRuleId, normativeRules.id))
-      .where(eq(processReturns.processId, proc.id))
-      .orderBy(asc(processReturns.createdAt)),
+      db
+        .select({
+          id: processReturns.id,
+          fromAreaCode: processReturns.fromAreaCode,
+          toAreaCode: processReturns.toAreaCode,
+          category: processReturns.category,
+          ruleCitation: normativeRules.citation,
+          observedField: processReturns.observedField,
+          reason: processReturns.reason,
+          requiredFix: processReturns.requiredFix,
+          extraHoursAdded: processReturns.extraHoursAdded,
+          resolvedAt: processReturns.resolvedAt,
+          createdAt: processReturns.createdAt,
+        })
+        .from(processReturns)
+        .leftJoin(normativeRules, eq(processReturns.normativeRuleId, normativeRules.id))
+        .where(eq(processReturns.processId, proc.id))
+        .orderBy(asc(processReturns.createdAt)),
 
-    db
-      .select({
-        id: processDocuments.id,
-        phase: processDocuments.phase,
-        docType: processDocuments.docType,
-        fileName: processDocuments.fileName,
-        version: processDocuments.version,
-        sha256Hash: processDocuments.sha256Hash,
-        hasElectronicSignature: processDocuments.hasElectronicSignature,
-        createdAt: processDocuments.createdAt,
-      })
-      .from(processDocuments)
-      .where(eq(processDocuments.processId, proc.id))
-      .orderBy(asc(processDocuments.createdAt)),
+      db
+        .select({
+          id: processDocuments.id,
+          phase: processDocuments.phase,
+          docType: processDocuments.docType,
+          fileName: processDocuments.fileName,
+          version: processDocuments.version,
+          sha256Hash: processDocuments.sha256Hash,
+          hasElectronicSignature: processDocuments.hasElectronicSignature,
+          createdAt: processDocuments.createdAt,
+        })
+        .from(processDocuments)
+        .where(eq(processDocuments.processId, proc.id))
+        .orderBy(asc(processDocuments.createdAt)),
 
-    db
-      .select({
-        id: auditLogs.id,
-        action: auditLogs.action,
-        entityType: auditLogs.entityType,
-        entityId: auditLogs.entityId,
-        actorAreaCode: auditLogs.actorAreaCode,
-        actorEmail: users.email,
-        actorName: users.fullName,
-        payloadHash: auditLogs.payloadHash,
-        detailsJson: auditLogs.detailsJson,
-        createdAt: auditLogs.createdAt,
-      })
-      .from(auditLogs)
-      .leftJoin(users, eq(auditLogs.actorUserId, users.id))
-      .where(eq(auditLogs.processId, proc.id))
-      .orderBy(asc(auditLogs.createdAt)),
-  ]);
+      db
+        .select({
+          id: auditLogs.id,
+          action: auditLogs.action,
+          entityType: auditLogs.entityType,
+          entityId: auditLogs.entityId,
+          actorAreaCode: auditLogs.actorAreaCode,
+          actorEmail: users.email,
+          actorName: users.fullName,
+          payloadHash: auditLogs.payloadHash,
+          detailsJson: auditLogs.detailsJson,
+          createdAt: auditLogs.createdAt,
+        })
+        .from(auditLogs)
+        .leftJoin(users, eq(auditLogs.actorUserId, users.id))
+        .where(eq(auditLogs.processId, proc.id))
+        .orderBy(asc(auditLogs.createdAt)),
+
+      db
+        .select()
+        .from(contractGuarantees)
+        .where(eq(contractGuarantees.processId, proc.id))
+        .orderBy(asc(contractGuarantees.expiresAt)),
+
+      db
+        .select()
+        .from(contractPaymentInstallments)
+        .where(eq(contractPaymentInstallments.processId, proc.id))
+        .orderBy(asc(contractPaymentInstallments.installmentNumber)),
+
+      db
+        .select()
+        .from(contractReceptionActs)
+        .where(eq(contractReceptionActs.processId, proc.id))
+        .orderBy(asc(contractReceptionActs.signedAt)),
+    ]);
+
+  const contractExecution = buildContractSummary({
+    contractBudgetUsd: Number(proc.budgetUsd),
+    requiresSercop04Retention: proc.requiresSercop04Retention,
+    guarantees: guarantees.map((g) => ({
+      status: g.status as GuaranteeStatus,
+      expiresAt: g.expiresAt,
+      renewalAlertDays: g.renewalAlertDays,
+    })),
+    installments,
+    receptionActs,
+  });
 
   const dualClock = computeProcessDualClockSummary(tasks);
   const legalReturns = returnsList.filter((r) => r.category === 'LEGAL');
@@ -277,6 +316,12 @@ async function assembleAuditDossier(processId: number) {
       ...d,
       createdAt: d.createdAt.toISOString(),
     })),
+    contractExecution: {
+      ...contractExecution,
+      guaranteesCount: guarantees.length,
+      installmentsCount: installments.length,
+      receptionActsCount: receptionActs.length,
+    },
     auditTrail: logs.map((l) => ({
       ...l,
       actorAreaLabel: l.actorAreaCode ? AREA_LABELS[l.actorAreaCode] || l.actorAreaCode : null,
@@ -679,3 +724,61 @@ auditKnowledgeRouter.get('/dossier/:processId/export-docx', requireAuth, async (
     res.status(500).json({ error: 'No se pudo generar el informe CGE en Word (.docx).' });
   }
 });
+
+// ============================================================================
+// 3. VERIFICADOR FORENSE DE INTEGRIDAD CRIPTOGRÁFICA CGE (BLOQUE 10)
+// ============================================================================
+
+auditKnowledgeRouter.get(
+  '/verify-integrity/:processId',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const processId = parsePositiveInt(req.params['processId']);
+      if (!processId) {
+        res.status(400).json({ error: 'ID de expediente inválido.' });
+        return;
+      }
+
+      const identity = req.user!;
+      const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+      const authz = await authorizeProcessForAudit(processId, dbUser.id);
+      if (!authz.proc) {
+        res.status(404).json({ error: 'Expediente no encontrado.' });
+        return;
+      }
+      if (!authz.allowed) {
+        res.status(403).json({ error: 'No tienes permiso para verificar la integridad de este expediente.' });
+        return;
+      }
+
+      const report = await verifyProcessForensicIntegrity(processId);
+      if (!report) {
+        res.status(404).json({ error: 'No se pudo generar el informe forense.' });
+        return;
+      }
+
+      await recordAuditEvent({
+        organizationId: authz.proc.organizationId,
+        processId: authz.proc.id,
+        actorUserId: dbUser.id,
+        actorAreaCode: 'AUDITORIA_INTERNA',
+        action: 'CGE_FORENSIC_INTEGRITY_VERIFIED',
+        entityType: 'process',
+        entityId: String(authz.proc.id),
+        details: {
+          overallStatus: report.overallStatus,
+          certificateSha256: report.certificateSha256,
+          brokenLinksCount: report.roleSubmissionChain.brokenLinks.length,
+          invalidInstallmentHashesCount: report.sealedArtifacts.invalidInstallmentHashes.length,
+        },
+      });
+
+      res.json({ report });
+    } catch (error: unknown) {
+      console.error('Error en GET /api/audit/verify-integrity/:processId:', error);
+      res.status(500).json({ error: 'No se pudo ejecutar la verificación criptográfica CGE.' });
+    }
+  },
+);

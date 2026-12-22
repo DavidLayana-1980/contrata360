@@ -7,6 +7,7 @@ import {
   CreditCard,
   FileCheck2,
   FileCode2,
+  FileSignature,
   FolderArchive,
   GitMerge,
   Layers,
@@ -33,6 +34,7 @@ export type WorkspaceSection =
   | 'normative'
   | 'radar'
   | 'processes'
+  | 'contracts'
   | 'templates'
   | 'audit'
   | 'plans';
@@ -127,6 +129,12 @@ export function WorkspaceSidebar({
       label: 'Expedientes y SoD',
       icon: Briefcase,
       meta: 'Doble reloj',
+    },
+    {
+      id: 'contracts',
+      label: 'Ejecución Contractual',
+      icon: FileSignature,
+      meta: 'DE 461',
     },
     ...(mode === 'ENTITY_MULTIAREA' || mode === 'INDIVIDUAL_SERVANT'
       ? [

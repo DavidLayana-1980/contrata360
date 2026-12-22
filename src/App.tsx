@@ -6,6 +6,7 @@ import {
   type AuthSuccessContext,
 } from './components/AuthPortalsScreen.tsx';
 import { AuditKnowledgePanel } from './components/AuditKnowledgePanel.tsx';
+import { ContractExecutionPanel } from './components/ContractExecutionPanel.tsx';
 import { EntityRolesPanel } from './components/EntityRolesPanel.tsx';
 import { FailureAnalyticsPanel } from './components/FailureAnalyticsPanel.tsx';
 import { FederationConsentPanel } from './components/FederationConsentPanel.tsx';
@@ -47,6 +48,7 @@ const SECTION_LABELS: Record<WorkspaceSection, string> = {
   normative: 'Motor Normativo, CPC Nivel 9 y GEN',
   radar: 'Radar Anti-Fraccionamiento y Recurrencia DE 193',
   processes: 'Expedientes Multi-Área, SoD y Doble Reloj',
+  contracts: 'Ejecución Contractual Bilateral, Garantías y DE 461',
   templates: 'Plantillas Institucionales (.docx) y Antivirus Normativo',
   audit: 'Auditoría CGE y Banco de Buenas Prácticas',
   plans: 'Planes y Permisos',
@@ -353,6 +355,7 @@ export default function App() {
                   onClearInitialProcess={() => setPendingProcessId(null)}
                 />
               )}
+              {activeSection === 'contracts' && <ContractExecutionPanel data={workspace} />}
               {activeSection === 'templates' && <TemplatesAntivirusPanel data={workspace} />}
               {activeSection === 'audit' && <AuditKnowledgePanel data={workspace} />}
               {activeSection === 'plans' && (

@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   CheckCircle2,
   Download,
   FileCheck,
   FileJson,
+  Fingerprint,
   Plus,
   Search,
   ShieldCheck,
@@ -17,6 +19,7 @@ import type {
   AuditLogItemDto,
   KnowledgeEntryDto,
 } from '../types/block5.ts';
+import type { ForensicIntegrityReportDto } from '../types/contracts.ts';
 
 interface AuditKnowledgePanelProps {
   data: WorkspaceBootstrap;
@@ -43,6 +46,8 @@ export function AuditKnowledgePanel({ data }: AuditKnowledgePanelProps) {
   const [dossier, setDossier] = useState<AuditDossierResponse | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogItemDto[]>([]);
   const [loadingDossier, setLoadingDossier] = useState(false);
+  const [forensicReport, setForensicReport] = useState<ForensicIntegrityReportDto | null>(null);
+  const [verifyingForensics, setVerifyingForensics] = useState(false);
 
   const [knowledge, setKnowledge] = useState<KnowledgeEntryDto[]>([]);
   const [knowledgeQuery, setKnowledgeQuery] = useState('');
@@ -103,12 +108,41 @@ export function AuditKnowledgePanel({ data }: AuditKnowledgePanelProps) {
   }, [loadBaseData]);
 
   useEffect(() => {
+    setForensicReport(null);
     if (selectedProcessId) {
       void loadDossier(selectedProcessId);
     } else {
       setDossier(null);
     }
   }, [selectedProcessId, loadDossier]);
+
+  const handleVerifyForensicIntegrity = async () => {
+    if (!selectedProcessId) return;
+    setVerifyingForensics(true);
+    setBannerError(null);
+    setBannerSuccess(null);
+    try {
+      const res = await authFetch(`/api/audit/verify-integrity/${selectedProcessId}`);
+      const payload = (await res.json()) as {
+        report?: ForensicIntegrityReportDto;
+        error?: string;
+      };
+      if (!res.ok || !payload.report) {
+        throw new Error(payload.error || 'No se pudo verificar la cadena criptográfica.');
+      }
+      setForensicReport(payload.report);
+      setBannerSuccess(
+        payload.report.overallStatus === 'VERIFIED_INTACT'
+          ? 'Verificación forense CGE completada: cadena criptográfica íntegra sin alteraciones.'
+          : 'Verificación forense CGE completada con observaciones a revisar.',
+      );
+      await loadBaseData();
+    } catch (err: unknown) {
+      setBannerError(err instanceof Error ? err.message : 'Error ejecutando verificador forense.');
+    } finally {
+      setVerifyingForensics(false);
+    }
+  };
 
   const handleSearchKnowledge = async (e: FormEvent) => {
     e.preventDefault();
@@ -288,6 +322,15 @@ export function AuditKnowledgePanel({ data }: AuditKnowledgePanelProps) {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
+                    disabled={verifyingForensics}
+                    onClick={() => void handleVerifyForensicIntegrity()}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-900 hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Fingerprint className="h-3.5 w-3.5" />
+                    {verifyingForensics ? 'Verificando cadena…' : 'Verificar Integridad Forense CGE'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void handleExportDossier('docx')}
                     className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap"
                   >
@@ -353,12 +396,121 @@ export function AuditKnowledgePanel({ data }: AuditKnowledgePanelProps) {
                   </div>
                 </div>
 
+                {dossier.contractExecution && (
+                  <div className="grid gap-3 rounded-md border border-slate-200 bg-white p-3.5 text-xs sm:grid-cols-4">
+                    <div>
+                      <p className="text-slate-500">Ejecución contractual</p>
+                      <p className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
+                        {dossier.contractExecution.executionPct.toFixed(1)}%
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Multas Art. 71 acumuladas</p>
+                      <p className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
+                        USD {dossier.contractExecution.totalPenaltiesUsd.toFixed(2)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Retención 0,4% DE 461</p>
+                      <p className="mt-0.5 font-mono font-semibold text-slate-900 tabular-nums">
+                        USD {dossier.contractExecution.totalSercop04RetentionUsd.toFixed(2)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500">Recepción definitiva / Cierre</p>
+                      <p className="mt-0.5 font-medium text-slate-900">
+                        {dossier.contractExecution.hasFinalReceptionAct
+                          ? 'Acta definitiva emitida'
+                          : 'Pendiente de acta'}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <div className="rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
                   <span className="font-semibold text-slate-900">Sello integral del expediente:</span>{' '}
                   <span className="font-mono text-[11px] text-slate-600">
                     {dossier.dossierIntegrityHash}
                   </span>
                 </div>
+
+                {forensicReport && (
+                  <div
+                    className={`rounded-lg border p-4 space-y-3 ${
+                      forensicReport.overallStatus === 'TAMPER_DETECTED'
+                        ? 'border-red-300 bg-red-50/70'
+                        : forensicReport.overallStatus === 'WARNINGS_FOUND'
+                          ? 'border-amber-300 bg-amber-50/60'
+                          : 'border-emerald-300 bg-emerald-50/60'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {forensicReport.overallStatus === 'VERIFIED_INTACT' ? (
+                          <CheckCircle2 className="h-4 w-4 text-emerald-700" />
+                        ) : (
+                          <AlertTriangle className="h-4 w-4 text-amber-700" />
+                        )}
+                        <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-900">
+                          Certificado Forense CGE —{' '}
+                          {forensicReport.overallStatus === 'VERIFIED_INTACT'
+                            ? 'Íntegro y verificable'
+                            : forensicReport.overallStatus === 'TAMPER_DETECTED'
+                              ? 'Alteración detectada'
+                              : 'Íntegro con observaciones normativas'}
+                        </h3>
+                      </div>
+                      <span className="font-mono text-[11px] text-slate-600">
+                        {formatDateTime(forensicReport.verifiedAt)}
+                      </span>
+                    </div>
+
+                    <div className="grid gap-3 text-xs sm:grid-cols-4">
+                      <div>
+                        <p className="text-slate-500">Cadena de versiones por rol</p>
+                        <p className="font-mono font-semibold text-slate-900">
+                          {forensicReport.roleSubmissionChain.intact ? 'ÍNTEGRA' : 'ROTA'} (
+                          {forensicReport.roleSubmissionChain.totalSubmissions} envíos)
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">Planillas selladas</p>
+                        <p className="font-mono font-semibold text-slate-900">
+                          {forensicReport.sealedArtifacts.installmentsCount} (
+                          {forensicReport.sealedArtifacts.invalidInstallmentHashes.length} inválidas)
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">SoD NCI 401-01 en actas</p>
+                        <p className="font-semibold text-slate-900">
+                          {forensicReport.normativeControls.allReceptionActsSodVerified
+                            ? 'Cumple'
+                            : 'Observado'}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-slate-500">Retención 0,4% DE 461</p>
+                        <p className="font-semibold text-slate-900">
+                          {forensicReport.normativeControls.sercop04RetentionCompliant
+                            ? 'Conforme'
+                            : 'Revisar cálculo'}
+                        </p>
+                      </div>
+                    </div>
+
+                    {forensicReport.warnings.length > 0 && (
+                      <ul className="list-disc pl-5 text-xs text-slate-700 space-y-0.5">
+                        {forensicReport.warnings.map((w, i) => (
+                          <li key={i}>{w}</li>
+                        ))}
+                      </ul>
+                    )}
+
+                    <p className="font-mono text-[11px] text-slate-600 break-all">
+                      <strong>Certificado SHA-256:</strong> {forensicReport.certificateSha256}
+                    </p>
+                  </div>
+                )}
               </div>
             )}
           </div>

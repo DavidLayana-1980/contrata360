@@ -22,6 +22,7 @@ import { auditKnowledgeRouter } from './src/routes/audit-knowledge.ts';
 import { governanceRouter } from './src/routes/governance.ts';
 import { analyticsPolicyRouter } from './src/routes/analytics-policy.ts';
 import { billingRouter } from './src/routes/billing.ts';
+import { contractsRouter } from './src/routes/contracts.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -117,6 +118,9 @@ async function startServer() {
 
   // Rutas de Ledger Atómico de Créditos, Continuidad Comercial y Facturación Dual (B2C / B2G SRI)
   app.use('/api/billing', billingRouter);
+
+  // Rutas de Ejecución Contractual Bilateral (Garantías, Planillas, Multas Art. 71, DE 461 y Actas NCI 401-01)
+  app.use('/api/contracts', contractsRouter);
 
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({

@@ -235,6 +235,36 @@ export const webhookProcessStatusEnum = pgEnum('webhook_process_status', [
   'FAILED',
 ]);
 
+export const guaranteeTypeEnum = pgEnum('guarantee_type', [
+  'FIEL_CUMPLIMIENTO',
+  'BUEN_USO_ANTICIPO',
+  'GARANTIA_TECNICA',
+]);
+
+export const guaranteeStatusEnum = pgEnum('guarantee_status', [
+  'ACTIVE',
+  'EXPIRING_SOON',
+  'EXPIRED',
+  'RELEASED',
+  'EXECUTED',
+]);
+
+export const paymentInstallmentStatusEnum = pgEnum('payment_installment_status', [
+  'DRAFT',
+  'SUBMITTED',
+  'TECH_APPROVED',
+  'ADMIN_APPROVED',
+  'PAID',
+  'OBSERVED',
+]);
+
+export const receptionActTypeEnum = pgEnum('reception_act_type', [
+  'PARCIAL',
+  'PROVISIONAL',
+  'DEFINITIVA',
+  'UNICA',
+]);
+
 // ============================================================================
 // 1. IDENTIDAD, SESIONES REVOCABLES Y MULTI-TENANCY CONFIGURABLE POR ENTIDAD
 // ============================================================================
@@ -742,6 +772,7 @@ export const processTasks = pgTable(
   },
   (table) => [index('idx_tasks_process_phase').on(table.processId, table.phase)],
 );
+
 export const processReturns = pgTable(
   'process_returns',
   {
@@ -1398,6 +1429,147 @@ export const b2gBillingOrders = pgTable(
 );
 
 // ============================================================================
+// 12. BLOQUE 10: EJECUCIÓN CONTRACTUAL BILATERAL (GARANTÍAS, PLANILLAS, MULTAS DE 461 Y ACTAS NCI 401-01)
+// ============================================================================
+
+export const contractGuarantees = pgTable(
+  'contract_guarantees',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    guaranteeType: guaranteeTypeEnum('guarantee_type').notNull(),
+    policyNumber: text('policy_number').notNull(),
+    issuerName: text('issuer_name').notNull(), // Aseguradora o Banco emisor
+    amountUsd: numeric('amount_usd', { precision: 14, scale: 2 }).notNull(),
+    coveragePct: numeric('coverage_pct', { precision: 6, scale: 2 }).notNull().default('5.00'),
+    issuedAt: timestamp('issued_at').notNull(),
+    expiresAt: timestamp('expires_at').notNull(),
+    status: guaranteeStatusEnum('status').notNull().default('ACTIVE'),
+    renewalAlertDays: integer('renewal_alert_days').notNull().default(15),
+    custodyNotes: text('custody_notes').notNull().default(''),
+    releasedAt: timestamp('released_at'),
+    recordedByUserId: integer('recorded_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_contract_guarantees_process').on(table.processId, table.status),
+    index('idx_contract_guarantees_expires').on(table.expiresAt),
+  ],
+);
+
+export const contractPaymentInstallments = pgTable(
+  'contract_payment_installments',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    installmentNumber: integer('installment_number').notNull(),
+    title: text('title').notNull(),
+    deliverableSummary: text('deliverable_summary').notNull().default(''),
+    dueDate: timestamp('due_date').notNull(),
+    deliveredAt: timestamp('delivered_at'),
+    delayDays: integer('delay_days').notNull().default(0),
+    netAmountUsd: numeric('net_amount_usd', { precision: 14, scale: 2 }).notNull(),
+    ivaRatePct: numeric('iva_rate_pct', { precision: 5, scale: 2 }).notNull().default('15.00'),
+    ivaAmountUsd: numeric('iva_amount_usd', { precision: 14, scale: 2 }).notNull(),
+    dailyPenaltyPerMil: numeric('daily_penalty_per_mil', { precision: 6, scale: 2 })
+      .notNull()
+      .default('1.00'), // LOSNCP Art. 71: mínimo 1x1000 diario sobre obligación pendiente
+    penaltyAmountUsd: numeric('penalty_amount_usd', { precision: 14, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    sercop04RetentionUsd: numeric('sercop_04_retention_usd', { precision: 14, scale: 2 })
+      .notNull()
+      .default('0.00'), // Decreto Ejecutivo 461 (Jul 2026): 0,4% neto si contrato >= USD 1.000.000
+    advanceAmortizationUsd: numeric('advance_amortization_usd', { precision: 14, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    payableTotalUsd: numeric('payable_total_usd', { precision: 14, scale: 2 }).notNull(),
+    supplierInvoiceNumber: text('supplier_invoice_number'),
+    bceCurReference: text('bce_cur_reference'),
+    status: paymentInstallmentStatusEnum('status').notNull().default('SUBMITTED'),
+    observationNote: text('observation_note'),
+    submittedByUserId: integer('submitted_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    approvedByTechUserId: integer('approved_by_tech_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    approvedByAdminUserId: integer('approved_by_admin_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    paidAt: timestamp('paid_at'),
+    integritySha256: text('integrity_sha256').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_contract_installment_num').on(table.processId, table.installmentNumber),
+    index('idx_contract_installments_process').on(table.processId, table.status),
+  ],
+);
+
+export const contractReceptionActs = pgTable(
+  'contract_reception_acts',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    actType: receptionActTypeEnum('act_type').notNull(),
+    actNumber: text('act_number').notNull(),
+    signedAt: timestamp('signed_at').notNull(),
+    contractAdminUserId: integer('contract_admin_user_id')
+      .references(() => users.id)
+      .notNull(),
+    nonInterveningTechUserId: integer('non_intervening_tech_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    warehouseUserId: integer('warehouse_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    sodVerifiedNci401: boolean('sod_verified_nci401').notNull().default(false),
+    sodVerificationNote: text('sod_verification_note').notNull().default(''),
+    technicalConformitySummary: text('technical_conformity_summary').notNull(),
+    economicLiquidationJson: jsonb('economic_liquidation_json')
+      .$type<{
+        contractBudgetUsd: number;
+        totalNetBilledUsd: number;
+        totalPenaltiesUsd: number;
+        totalSercop04RetentionUsd: number;
+        totalPaidUsd: number;
+        remainingBalanceUsd: number;
+      }>()
+      .notNull(),
+    storageKey: text('storage_key'),
+    sha256Hash: text('sha256_hash').notNull(),
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_reception_act_process_number').on(table.processId, table.actNumber),
+    index('idx_reception_acts_process').on(table.processId, table.actType),
+  ],
+);
+
+// ============================================================================
 // RELACIONES DRIZZLE
 // ============================================================================
 
@@ -1430,6 +1602,9 @@ export const organizationsRelations = relations(organizations, ({ one, many }) =
   creditLedgerEntries: many(creditLedgerEntries),
   b2gBillingOrders: many(b2gBillingOrders),
   webhookEvents: many(billingWebhookEvents),
+  contractGuarantees: many(contractGuarantees),
+  contractPaymentInstallments: many(contractPaymentInstallments),
+  contractReceptionActs: many(contractReceptionActs),
 }));
 
 export const subscriptionsRelations = relations(subscriptions, ({ one, many }) => ({
@@ -1459,4 +1634,7 @@ export const processesRelations = relations(processes, ({ one, many }) => ({
   roleSubrogations: many(processRoleSubrogations),
   federationRequests: many(federationConsolidationRequests),
   failureEvents: many(processFailureEvents),
+  contractGuarantees: many(contractGuarantees),
+  contractPaymentInstallments: many(contractPaymentInstallments),
+  contractReceptionActs: many(contractReceptionActs),
 }));

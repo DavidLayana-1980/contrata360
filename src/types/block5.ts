@@ -207,6 +207,22 @@ export interface AuditDossierResponse {
     sha256Hash: string;
     createdAt: string;
   }>;
+  contractExecution?: {
+    contractBudgetUsd: number;
+    requiresSercop04Retention: boolean;
+    totalNetBilledUsd: number;
+    totalPenaltiesUsd: number;
+    totalSercop04RetentionUsd: number;
+    totalPaidUsd: number;
+    executionPct: number;
+    penaltyPctOfBudget: number;
+    penaltyTerminationRisk: boolean;
+    activeGuaranteesCount: number;
+    expiringOrExpiredGuaranteesCount: number;
+    hasFinalReceptionAct: boolean;
+    readyForClosure: boolean;
+    closureBlockers: string[];
+  };
   auditTrail: AuditLogItemDto[];
 }
 
