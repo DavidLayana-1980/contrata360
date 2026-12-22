@@ -8,6 +8,11 @@ import {
   type OrgRupProfileSnapshot,
 } from '../db/schema.ts';
 import { computeVaultItemEffectiveStatus, extractRupEnabledCpcs } from './pliego-analyzer.ts';
+import {
+  computeAutoExpiresAt,
+  resolveReusabilityScope,
+  resolveVaultFolderForCategory,
+} from './vault-folders.ts';
 
 /**
  * Mapa oficial de unificación bidireccional Bóveda (supplier_vault_items) ↔ Onboarding (onboarding_documents).
@@ -225,6 +230,15 @@ export async function syncOnboardingToVault(params: {
     .orderBy(desc(supplierVaultItems.updatedAt))
     .limit(1);
 
+  const folderCode = resolveVaultFolderForCategory(mapping.category, null);
+  const reusabilityScope = resolveReusabilityScope(folderCode, null);
+  const expiryCalc = computeAutoExpiresAt({
+    category: mapping.category,
+    folderCode,
+    issuedAt: params.issuedAt ?? existing?.issuedAt ?? null,
+    explicitExpiresAt: params.expiresAt ?? existing?.expiresAt ?? null,
+  });
+
   const mergedMeta: Record<string, unknown> = {
     ...(existing?.metadataJson ?? {}),
     ...params.metadataJson,
@@ -235,12 +249,15 @@ export async function syncOnboardingToVault(params: {
     await db
       .update(supplierVaultItems)
       .set({
+        folderCode,
+        reusabilityScope,
+        validityDays: expiryCalc.effectiveValidityDays,
         fileName: params.fileName ?? existing.fileName,
         storageKey: params.storageKey ?? existing.storageKey,
         sha256Hash: params.sha256Hash ?? existing.sha256Hash,
         issuedAt: params.issuedAt ?? existing.issuedAt,
-        expiresAt: params.expiresAt ?? existing.expiresAt,
-        status: computeVaultItemEffectiveStatus(params.status, params.expiresAt),
+        expiresAt: expiryCalc.expiresAt,
+        status: computeVaultItemEffectiveStatus(params.status, expiryCalc.expiresAt),
         metadataJson: mergedMeta,
         updatedAt: new Date(),
       })
@@ -249,13 +266,16 @@ export async function syncOnboardingToVault(params: {
     await db.insert(supplierVaultItems).values({
       supplierOrgId: params.organizationId,
       category: mapping.category,
+      folderCode,
+      reusabilityScope,
+      validityDays: expiryCalc.effectiveValidityDays,
       title: mapping.defaultTitle,
       fileName: params.fileName,
       storageKey: params.storageKey,
       sha256Hash: params.sha256Hash,
       issuedAt: params.issuedAt,
-      expiresAt: params.expiresAt,
-      status: computeVaultItemEffectiveStatus(params.status, params.expiresAt),
+      expiresAt: expiryCalc.expiresAt,
+      status: computeVaultItemEffectiveStatus(params.status, expiryCalc.expiresAt),
       metadataJson: mergedMeta,
       updatedAt: new Date(),
     });

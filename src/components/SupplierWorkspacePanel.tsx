@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } fr
 import {
   AlertOctagon,
   AlertTriangle,
+  Bell,
   CheckCircle2,
   ClipboardCheck,
   Clock,
@@ -11,31 +12,41 @@ import {
   FileText,
   FileUp,
   FolderLock,
+  FolderOpen,
+  History,
   Loader2,
   Lock,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
   Trash2,
   Unlock,
+  Upload,
   X,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import type { WorkspaceBootstrap } from '../types/workspace.ts';
 import {
   VAULT_CATEGORIES,
+  VAULT_FOLDERS_UI,
   type BidAnalysisDto,
   type BidRequirementItemDto,
   type ParsedRupCertificateDto,
   type SupplierVaultItemDto,
   type SupplierVaultResponse,
+  type VaultFolderCode,
+  type VaultItemVersionDto,
+  type VaultReusabilityScope,
 } from '../types/block5.ts';
+import { SupplierVaultAlertsPanel } from './SupplierVaultAlertsPanel.tsx';
 
 interface SupplierWorkspacePanelProps {
   data: WorkspaceBootstrap;
 }
 
 type SupplierTab = 'bids' | 'vault';
+type VaultSubTab = 'documents' | 'alerts';
 
 const SAMPLE_TDR_TEXT = `TÉRMINOS DE REFERENCIA — ADQUISICIÓN DE ESTACIONES DE TRABAJO Y PORTÁTILES
 1. ESPECIFICACIONES TÉCNICAS: Se requiere exclusivamente marca ThinkPro X15 con carta de distribuidor exclusivo del fabricante.
@@ -50,6 +61,27 @@ function formatShortDate(iso: string | null): string {
     month: 'short',
     year: 'numeric',
   });
+}
+
+function formatFileSize(bytes: number | null): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatScopeLabel(scope: VaultReusabilityScope): string {
+  if (scope === 'REUSABLE_PERMANENT') return 'Reutilizable permanente';
+  if (scope === 'REUSABLE_PERIODIC') return 'Reutilizable periódico';
+  return 'Específico de proceso SOCE';
+}
+
+function computePreviewExpiryDate(issuedDateStr: string, validityDays: number | null): string | null {
+  if (!issuedDateStr || !validityDays) return null;
+  const parsed = new Date(`${issuedDateStr}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return null;
+  parsed.setUTCDate(parsed.getUTCDate() + validityDays);
+  return parsed.toISOString().slice(0, 10);
 }
 
 function readFileAsBase64(file: File): Promise<string> {
@@ -147,8 +179,19 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
   const [decisionNote, setDecisionNote] = useState('');
   const [savingDecision, setSavingDecision] = useState(false);
 
-  // Formulario Bóveda Habilitante
+  // Formulario y navegación Bóveda Habilitante (6 Carpetas · Bloque 16)
+  const [vaultSubTab, setVaultSubTab] = useState<VaultSubTab>('documents');
+  const [selectedFolder, setSelectedFolder] = useState<'ALL' | VaultFolderCode>('ALL');
+  const [selectedScopeFilter, setSelectedScopeFilter] = useState<
+    'ALL' | 'REUSABLE' | 'PROCESS_SPECIFIC'
+  >('ALL');
+  const [vaultSearch, setVaultSearch] = useState('');
+
   const [vaultCategory, setVaultCategory] = useState<SupplierVaultItemDto['category']>('RUP');
+  const [vaultFolderCode, setVaultFolderCode] =
+    useState<VaultFolderCode>('02_HABILITACION_SERCOP');
+  const [vaultReusabilityScope, setVaultReusabilityScope] =
+    useState<VaultReusabilityScope>('REUSABLE_PERMANENT');
   const [vaultTitle, setVaultTitle] = useState('');
   const [vaultIssuedAt, setVaultIssuedAt] = useState('');
   const [vaultExpiresAt, setVaultExpiresAt] = useState('');
@@ -156,7 +199,27 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
   const [vaultNotes, setVaultNotes] = useState('');
   const [vaultFileName, setVaultFileName] = useState('');
   const [vaultFileBase64, setVaultFileBase64] = useState<string | undefined>(undefined);
+  const [vaultFileMime, setVaultFileMime] = useState<string | undefined>(undefined);
   const [savingVault, setSavingVault] = useState(false);
+
+  // Descarga autenticada, reemplazo versionado e historial de versiones (Bloque 16)
+  const [downloadingItemId, setDownloadingItemId] = useState<number | null>(null);
+  const [replaceTarget, setReplaceTarget] = useState<SupplierVaultItemDto | null>(null);
+  const [replaceTitle, setReplaceTitle] = useState('');
+  const [replaceFolderCode, setReplaceFolderCode] =
+    useState<VaultFolderCode>('01_LEGAL_CORPORATIVO');
+  const [replaceScope, setReplaceScope] = useState<VaultReusabilityScope>('REUSABLE_PERMANENT');
+  const [replaceIssuedAt, setReplaceIssuedAt] = useState('');
+  const [replaceExpiresAt, setReplaceExpiresAt] = useState('');
+  const [replaceReason, setReplaceReason] = useState('');
+  const [replaceFileName, setReplaceFileName] = useState('');
+  const [replaceFileBase64, setReplaceFileBase64] = useState<string | undefined>(undefined);
+  const [replaceFileMime, setReplaceFileMime] = useState<string | undefined>(undefined);
+  const [replacingItem, setReplacingItem] = useState(false);
+
+  const [versionsTarget, setVersionsTarget] = useState<SupplierVaultItemDto | null>(null);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [versionsList, setVersionsList] = useState<VaultItemVersionDto[]>([]);
 
   // Nivel 1 (Blindaje Azul): revalidación SRI directa desde Bóveda
   const [revalidatingSri, setRevalidatingSri] = useState(false);
@@ -304,13 +367,39 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
     }
   };
 
+  const handleVaultCategoryChange = (nextCategory: SupplierVaultItemDto['category']) => {
+    setVaultCategory(nextCategory);
+    const catMeta = VAULT_CATEGORIES.find((c) => c.code === nextCategory);
+    if (catMeta) {
+      setVaultFolderCode(catMeta.defaultFolder);
+      const folderMeta = VAULT_FOLDERS_UI.find((f) => f.code === catMeta.defaultFolder);
+      if (folderMeta) {
+        setVaultReusabilityScope(folderMeta.defaultScope);
+      }
+    }
+  };
+
+  const handleVaultFolderChange = (nextFolder: VaultFolderCode) => {
+    setVaultFolderCode(nextFolder);
+    const folderMeta = VAULT_FOLDERS_UI.find((f) => f.code === nextFolder);
+    if (folderMeta) {
+      setVaultReusabilityScope(folderMeta.defaultScope);
+    }
+  };
+
   const handleVaultFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setBannerError('El archivo de respaldo excede el máximo permitido de 5 MB.');
+      return;
+    }
     try {
       const base64 = await readFileAsBase64(file);
       setVaultFileName(file.name);
       setVaultFileBase64(base64);
+      setVaultFileMime(file.type || undefined);
+      setBannerError(null);
     } catch (err: unknown) {
       setBannerError(err instanceof Error ? err.message : 'Error leyendo el respaldo.');
     }
@@ -523,7 +612,6 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
       setSavingDecision(false);
     }
   };
-
   const handleRevalidateSriFromVault = async () => {
     if (!activeOrgId) return;
     setRevalidatingSri(true);
@@ -699,8 +787,11 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
         body: JSON.stringify({
           organizationId: activeOrgId,
           category: vaultCategory,
+          folderCode: vaultFolderCode,
+          reusabilityScope: vaultReusabilityScope,
           title: vaultTitle,
           fileName: vaultFileName || null,
+          mimeType: vaultFileMime || null,
           fileBase64: vaultFileBase64,
           issuedAt: vaultIssuedAt || null,
           expiresAt: vaultExpiresAt || null,
@@ -708,10 +799,14 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
           notes: vaultNotes || undefined,
         }),
       });
-      const payload = (await res.json()) as { error?: string };
+      const payload = (await res.json()) as { expiryAutoCalculated?: boolean; error?: string };
       if (!res.ok) throw new Error(payload.error || 'No se pudo guardar en la bóveda.');
 
-      setBannerSuccess('Documento habilitante guardado y sincronizado con el análisis de pliegos.');
+      setBannerSuccess(
+        payload.expiryAutoCalculated
+          ? 'Documento guardado en su carpeta con fecha de caducidad calculada automáticamente y sincronizado con Onboarding.'
+          : 'Documento habilitante guardado y sincronizado con el análisis de pliegos.',
+      );
       setVaultTitle('');
       setVaultIssuedAt('');
       setVaultExpiresAt('');
@@ -719,11 +814,166 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
       setVaultNotes('');
       setVaultFileName('');
       setVaultFileBase64(undefined);
+      setVaultFileMime(undefined);
       await loadAll();
     } catch (err: unknown) {
       setBannerError(err instanceof Error ? err.message : 'Error guardando en bóveda.');
     } finally {
       setSavingVault(false);
+    }
+  };
+
+  const handleDownloadVaultItem = async (item: SupplierVaultItemDto) => {
+    setDownloadingItemId(item.id);
+    setBannerError(null);
+    try {
+      const res = await authFetch(`/api/supplier/vault/${item.id}/download`);
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || 'No se pudo descargar el documento.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = item.fileName || `${item.category}_v${item.currentVersion}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setBannerError(err instanceof Error ? err.message : 'Error descargando respaldo.');
+    } finally {
+      setDownloadingItemId(null);
+    }
+  };
+
+  const handleDownloadVersion = async (
+    itemId: number,
+    versionNumber: number,
+    fallbackName: string,
+  ) => {
+    setBannerError(null);
+    try {
+      const res = await authFetch(
+        `/api/supplier/vault/${itemId}/versions/${versionNumber}/download`,
+      );
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(err.error || 'No se pudo descargar la versión histórica.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fallbackName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err: unknown) {
+      setBannerError(err instanceof Error ? err.message : 'Error descargando versión histórica.');
+    }
+  };
+
+  const openReplaceModal = (item: SupplierVaultItemDto) => {
+    setVaultSubTab('documents');
+    setReplaceTarget(item);
+    setReplaceTitle(item.title);
+    setReplaceFolderCode(item.folderCode);
+    setReplaceScope(item.reusabilityScope);
+    setReplaceIssuedAt(item.issuedAt ? item.issuedAt.slice(0, 10) : '');
+    setReplaceExpiresAt('');
+    setReplaceReason('');
+    setReplaceFileName('');
+    setReplaceFileBase64(undefined);
+    setReplaceFileMime(undefined);
+    setBannerError(null);
+  };
+
+  const handleReplaceFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setBannerError('El nuevo archivo excede el máximo permitido de 5 MB.');
+      return;
+    }
+    try {
+      const base64 = await readFileAsBase64(file);
+      setReplaceFileName(file.name);
+      setReplaceFileBase64(base64);
+      setReplaceFileMime(file.type || undefined);
+    } catch (err: unknown) {
+      setBannerError(err instanceof Error ? err.message : 'Error leyendo el nuevo archivo.');
+    }
+  };
+
+  const handleSubmitReplace = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!replaceTarget) return;
+    setReplacingItem(true);
+    setBannerError(null);
+    setBannerSuccess(null);
+    try {
+      const res = await authFetch(`/api/supplier/vault/${replaceTarget.id}/replace`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          title: replaceTitle.trim(),
+          folderCode: replaceFolderCode,
+          reusabilityScope: replaceScope,
+          issuedAt: replaceIssuedAt || null,
+          expiresAt: replaceExpiresAt || null,
+          fileName: replaceFileName || undefined,
+          mimeType: replaceFileMime || undefined,
+          fileBase64: replaceFileBase64,
+          replacedReason: replaceReason.trim() || undefined,
+        }),
+      });
+      const payload = (await res.json()) as {
+        archivedVersionNumber?: number;
+        item?: { currentVersion?: number };
+        error?: string;
+      };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo reemplazar el documento.');
+
+      setBannerSuccess(
+        `Documento actualizado a v${payload.item?.currentVersion ?? replaceTarget.currentVersion + 1}. La versión anterior (v${payload.archivedVersionNumber ?? replaceTarget.currentVersion}) quedó archivada en el historial.`,
+      );
+      setReplaceTarget(null);
+      await loadAll();
+    } catch (err: unknown) {
+      setBannerError(err instanceof Error ? err.message : 'Error reemplazando documento.');
+    } finally {
+      setReplacingItem(false);
+    }
+  };
+
+  const openVersionsModal = async (item: SupplierVaultItemDto) => {
+    setVersionsTarget(item);
+    setVersionsLoading(true);
+    setVersionsList([]);
+    setBannerError(null);
+    try {
+      const res = await authFetch(`/api/supplier/vault/${item.id}/versions`);
+      const payload = (await res.json()) as {
+        versions?: VaultItemVersionDto[];
+        error?: string;
+      };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo cargar el historial de versiones.');
+      setVersionsList(payload.versions ?? []);
+    } catch (err: unknown) {
+      setBannerError(err instanceof Error ? err.message : 'Error consultando versiones.');
+    } finally {
+      setVersionsLoading(false);
+    }
+  };
+
+  const handleJumpToReplaceById = (itemId: number) => {
+    const found = vault?.items.find((i) => i.id === itemId);
+    if (found) {
+      openReplaceModal(found);
+    } else {
+      setVaultSubTab('documents');
     }
   };
 
@@ -947,7 +1197,6 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                   />
                 </div>
               </div>
-
               <div className="grid gap-4 md:grid-cols-4">
                 <div className="md:col-span-2">
                   <label className="block text-xs font-medium text-slate-700">
@@ -1583,406 +1832,762 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
           )}
         </div>
       )}
-
       {/* ================================================================= */}
-      {/* TAB 2: BÓVEDA HABILITANTE Y CPCS DEL RUP                          */}
+      {/* TAB 2: BÓVEDA HABILITANTE EN 6 CARPETAS, VERSIONES Y ALERTAS      */}
       {/* ================================================================= */}
       {tab === 'vault' && (
         <div className="space-y-6">
-          {/* Franja Nivel 1 (Blindaje Azul): Resumen SRI verificado */}
-          <div className="rounded-lg border border-ec-blue-200 bg-ec-blue-50/70 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="flex items-center gap-1.5 text-xs font-semibold text-ec-blue-950">
-                  <Lock className="h-3.5 w-3.5 text-ec-blue-800" />
-                  Perfil SRI Blindado Nivel 1 · {vault?.organization?.name || 'Empresa activa'} (RUC{' '}
-                  <span className="font-mono tabular-nums">{vault?.organization?.ruc || '—'}</span>)
-                </p>
-                <p className="mt-1 text-xs text-slate-700">
-                  Estado SRI:{' '}
-                  <strong
-                    className={
-                      vault?.sriProfile?.sriStatus?.toUpperCase() === 'ACTIVO'
-                        ? 'text-emerald-700'
-                        : 'text-ec-red-700'
-                    }
-                  >
-                    {vault?.sriProfile?.sriStatus || 'Sin revalidar'}
-                  </strong>
-                  {' · '}Actividad principal:{' '}
-                  <span>{vault?.sriProfile?.sriMainActivity || 'Pulsa Revalidar SRI'}</span>
-                  {' · '}RUP:{' '}
-                  <strong>{vault?.sriProfile?.rupStatus || 'Pendiente importar PDF'}</strong>
-                </p>
-              </div>
+          {/* Sub-pestañas de la Bóveda */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+            <div className="flex flex-wrap gap-3">
               <button
                 type="button"
-                disabled={revalidatingSri}
-                onClick={() => void handleRevalidateSriFromVault()}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-ec-blue-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-ec-blue-700 disabled:opacity-50"
+                onClick={() => setVaultSubTab('documents')}
+                className={`inline-flex min-h-[38px] items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  vaultSubTab === 'documents'
+                    ? 'bg-ec-blue-900 text-white'
+                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
               >
-                {revalidatingSri ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
+                <FolderOpen className="h-3.5 w-3.5" />
+                Documentos en 6 Carpetas
+                <span className="font-mono tabular-nums opacity-80">
+                  ({vault?.summary.total ?? 0})
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setVaultSubTab('alerts')}
+                className={`inline-flex min-h-[38px] items-center gap-2 rounded-md px-3.5 py-1.5 text-xs font-semibold transition-colors ${
+                  vaultSubTab === 'alerts'
+                    ? 'bg-ec-blue-900 text-white'
+                    : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <Bell className="h-3.5 w-3.5" />
+                Alertas de Vencimiento y LOPDP
+                {(vault?.expiryDashboard?.expiredCount ?? 0) +
+                  (vault?.expiryDashboard?.critical7dCount ?? 0) >
+                  0 && (
+                  <span
+                    className={`font-mono font-bold tabular-nums ${
+                      vaultSubTab === 'alerts' ? 'text-ec-gold-300' : 'text-ec-red-700'
+                    }`}
+                  >
+                    (
+                    {(vault?.expiryDashboard?.expiredCount ?? 0) +
+                      (vault?.expiryDashboard?.critical7dCount ?? 0)}
+                    )
+                  </span>
                 )}
-                {revalidatingSri ? 'Consultando SRI…' : 'Revalidar SRI'}
               </button>
             </div>
+            <p className="text-xs text-slate-500">
+              Reutilizables vigentes:{' '}
+              <strong className="font-mono text-emerald-700 tabular-nums">
+                {vault?.expiryDashboard?.reusableValidCount ?? 0}
+              </strong>
+              {' · '}Por proceso SOCE:{' '}
+              <strong className="font-mono text-ec-blue-900 tabular-nums">
+                {vault?.expiryDashboard?.processSpecificCount ?? 0}
+              </strong>
+            </p>
           </div>
 
-          {/* Importador Automático de Certificado RUP (PDF oficial SERCOP) */}
-          <div className="rounded-lg border border-slate-200 bg-white p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h3 className="flex items-center gap-2 text-sm font-semibold text-ec-blue-950">
-                  <FileText className="h-4 w-4 text-ec-blue-800" />
-                  Importador automático de Certificado RUP (PDF SERCOP)
-                </h3>
-                <p className="mt-1 text-xs text-slate-600">
-                  Sube el PDF descargado del portal del SERCOP (o pega su texto) para extraer
-                  automáticamente tu estado RUP, fecha de emisión y todos los códigos CPC Nivel 5/9.
-                  Se sincroniza de inmediato con Onboarding Documental y la Mesa de Pliegos.
-                </p>
-              </div>
-            </div>
-
-            <div className="mt-4 grid gap-4 lg:grid-cols-12">
-              <div className="space-y-3 lg:col-span-5">
-                <label className="flex min-h-[82px] cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-ec-blue-200 bg-ec-blue-50/60 px-3 py-4 text-xs font-medium text-ec-blue-900 hover:bg-ec-blue-100/70">
-                  {parsingRup ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-ec-blue-700" />
-                  ) : (
-                    <FileUp className="h-4 w-4 text-ec-blue-700" />
-                  )}
-                  <span className="truncate">
-                    {parsingRup
-                      ? 'Extrayendo CPCs y estado RUP…'
-                      : rupFileName || 'Seleccionar Certificado RUP (.pdf · máx. 5 MB)'}
-                  </span>
-                  <input
-                    type="file"
-                    accept=".pdf,application/pdf"
-                    onChange={(e) => void handleRupPdfChange(e)}
-                    className="hidden"
-                  />
-                </label>
-
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-700">
-                    O pega el texto / tabla de CPCs del Certificado RUP (opcional)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={rupPastedText}
-                    onChange={(e) => setRupPastedText(e.target.value)}
-                    placeholder="Ej. RUC: 1791234567001 · Estado: HABILITADO · CPC 452300011 Equipos de cómputo · CPC 831410011 Consultoría informática…"
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs focus:border-ec-blue-700 focus:outline-none"
-                  />
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={parsingRup || (!rupPdfBase64 && rupPastedText.trim().length < 10)}
-                      onClick={() =>
-                        void runRupPreview({
-                          pdfBase64: rupPdfBase64,
-                          fileName: rupFileName || undefined,
-                          pastedText: rupPastedText,
-                        })
-                      }
-                      className="min-h-[38px] rounded-md border border-ec-blue-700/40 bg-white px-3 py-1.5 text-xs font-semibold text-ec-blue-900 hover:bg-ec-blue-50 disabled:opacity-45"
-                    >
-                      Previsualizar extracción
-                    </button>
+          {vaultSubTab === 'alerts' ? (
+            <SupplierVaultAlertsPanel
+              organizationId={activeOrgId}
+              organizationName={vault?.organization?.name || 'Empresa activa'}
+              expiryDashboard={vault?.expiryDashboard ?? null}
+              onJumpToReplaceItem={handleJumpToReplaceById}
+            />
+          ) : (
+            <div className="space-y-6">
+              {/* Franja Nivel 1 (Blindaje Azul): Resumen SRI verificado */}
+              <div className="rounded-lg border border-ec-blue-200 bg-ec-blue-50/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-ec-blue-950">
+                      <Lock className="h-3.5 w-3.5 text-ec-blue-800" />
+                      Perfil SRI Blindado Nivel 1 · {vault?.organization?.name || 'Empresa activa'}{' '}
+                      (RUC{' '}
+                      <span className="font-mono tabular-nums">
+                        {vault?.organization?.ruc || '—'}
+                      </span>
+                      )
+                    </p>
+                    <p className="mt-1 text-xs text-slate-700">
+                      Estado SRI:{' '}
+                      <strong
+                        className={
+                          vault?.sriProfile?.sriStatus?.toUpperCase() === 'ACTIVO'
+                            ? 'text-emerald-700'
+                            : 'text-ec-red-700'
+                        }
+                      >
+                        {vault?.sriProfile?.sriStatus || 'Sin revalidar'}
+                      </strong>
+                      {' · '}Actividad principal:{' '}
+                      <span>{vault?.sriProfile?.sriMainActivity || 'Pulsa Revalidar SRI'}</span>
+                      {' · '}RUP:{' '}
+                      <strong>{vault?.sriProfile?.rupStatus || 'Pendiente importar PDF'}</strong>
+                    </p>
                   </div>
+                  <button
+                    type="button"
+                    disabled={revalidatingSri}
+                    onClick={() => void handleRevalidateSriFromVault()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-ec-blue-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-ec-blue-700 disabled:opacity-50"
+                  >
+                    {revalidatingSri ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    {revalidatingSri ? 'Consultando SRI…' : 'Revalidar SRI'}
+                  </button>
                 </div>
               </div>
 
-              <div className="space-y-3 rounded-md border border-slate-200 bg-slate-50/70 p-4 lg:col-span-7">
-                {!rupPreview ? (
-                  <p className="text-xs text-slate-600">
-                    Sube tu Certificado RUP en PDF o pega el texto del SOCE y pulsa{' '}
-                    <strong>Previsualizar extracción</strong> para revisar el RUC, estado RUP y los
-                    códigos CPC detectados antes de guardarlos en la Bóveda.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    <div className="grid gap-2 sm:grid-cols-3">
-                      <div>
-                        <p className="text-[11px] font-medium text-slate-500">RUC detectado</p>
-                        <p className="font-mono text-xs font-semibold text-ec-ink tabular-nums">
-                          {rupPreview.rucDetected || 'No detectado'}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] font-medium text-slate-500">Estado RUP</p>
+              {/* Navegador de las 6 Carpetas Reutilizables */}
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-ec-blue-950">
+                    Organización en 6 Carpetas (Reutilizables vs. Específicos de Proceso SOCE)
+                  </h3>
+                  {selectedFolder !== 'ALL' && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFolder('ALL')}
+                      className="text-xs font-medium text-ec-blue-800 hover:underline"
+                    >
+                      Ver todas las carpetas
+                    </button>
+                  )}
+                </div>
+                <div className="mt-2.5 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {(vault?.folders ?? []).map((folder) => {
+                    const active = selectedFolder === folder.code;
+                    const alertCount = folder.expiredCount + folder.expiringCount;
+                    return (
+                      <button
+                        key={folder.code}
+                        type="button"
+                        onClick={() =>
+                          setSelectedFolder((prev) =>
+                            prev === folder.code ? 'ALL' : folder.code,
+                          )
+                        }
+                        className={`rounded-lg border p-3.5 text-left transition-colors ${
+                          active
+                            ? 'border-ec-blue-900 bg-ec-blue-900 text-white'
+                            : 'border-slate-200 bg-white hover:border-ec-blue-300 hover:bg-ec-blue-50/40'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <p
+                            className={`text-xs font-semibold ${
+                              active ? 'text-white' : 'text-ec-blue-950'
+                            }`}
+                          >
+                            {folder.label}
+                          </p>
+                          <span
+                            className={`font-mono text-xs font-bold tabular-nums ${
+                              active ? 'text-ec-gold-300' : 'text-ec-blue-900'
+                            }`}
+                          >
+                            {folder.totalCount}
+                          </span>
+                        </div>
                         <p
-                          className={`text-xs font-semibold ${
-                            rupPreview.rupStatus === 'HABILITADO'
-                              ? 'text-emerald-700'
-                              : rupPreview.rupStatus === 'NO_HABILITADO'
-                                ? 'text-ec-red-700'
-                                : 'text-amber-700'
+                          className={`mt-1 text-[11px] leading-snug ${
+                            active ? 'text-slate-200' : 'text-slate-500'
                           }`}
                         >
-                          {rupPreview.rupStatus}
+                          {folder.defaultScope === 'PROCESS_SPECIFIC'
+                            ? 'Un solo uso por proceso SOCE'
+                            : folder.defaultValidityDays
+                              ? `Reutilizable · vigencia típica ${folder.defaultValidityDays} d`
+                              : 'Reutilizable permanente'}
                         </p>
-                      </div>
-                      <div>
-                        <p className="text-[11px] font-medium text-slate-500">
-                          Emisión / N.° Cert.
-                        </p>
-                        <p className="font-mono text-xs text-slate-800 tabular-nums">
-                          {rupPreview.issuedAt || 'Hoy'}
-                          {rupPreview.rupNumber ? ` · ${rupPreview.rupNumber}` : ''}
-                        </p>
-                      </div>
-                    </div>
+                        {alertCount > 0 && (
+                          <p
+                            className={`mt-1.5 font-mono text-[11px] font-semibold tabular-nums ${
+                              active
+                                ? 'text-ec-gold-300'
+                                : folder.expiredCount > 0
+                                  ? 'text-ec-red-700'
+                                  : 'text-amber-700'
+                            }`}
+                          >
+                            {folder.expiredCount > 0
+                              ? `${folder.expiredCount} vencido(s)`
+                              : `${folder.expiringCount} por vencer`}
+                          </p>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-                    {rupPreview.warnings.length > 0 && (
-                      <div className="space-y-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                        {rupPreview.warnings.map((w, idx) => (
-                          <p key={idx}>{w}</p>
-                        ))}
-                      </div>
-                    )}
+              {/* Importador Automático de Certificado RUP (PDF oficial SERCOP) */}
+              <div className="rounded-lg border border-slate-200 bg-white p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="flex items-center gap-2 text-sm font-semibold text-ec-blue-950">
+                      <FileText className="h-4 w-4 text-ec-blue-800" />
+                      Importador automático de Certificado RUP (PDF SERCOP)
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-600">
+                      Sube el PDF descargado del portal del SERCOP (o pega su texto) para extraer
+                      automáticamente tu estado RUP, fecha de emisión y todos los códigos CPC Nivel
+                      5/9. Se guarda en Carpeta 02 y se sincroniza con Onboarding Documental.
+                    </p>
+                  </div>
+                </div>
 
-                    <div>
-                      <p className="text-[11px] font-semibold text-slate-700">
-                        CPCs detectados automáticamente ({rupPreview.enabledCpcs.length})
-                      </p>
-                      <p className="mt-1 font-mono text-xs text-ec-blue-900 tabular-nums">
-                        {rupPreview.enabledCpcs.length > 0
-                          ? rupPreview.enabledCpcs.join(' · ')
-                          : 'Ninguno detectado automáticamente.'}
-                      </p>
-                    </div>
+                <div className="mt-4 grid gap-4 lg:grid-cols-12">
+                  <div className="space-y-3 lg:col-span-5">
+                    <label className="flex min-h-[82px] cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-ec-blue-200 bg-ec-blue-50/60 px-3 py-4 text-xs font-medium text-ec-blue-900 hover:bg-ec-blue-100/70">
+                      {parsingRup ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-ec-blue-700" />
+                      ) : (
+                        <FileUp className="h-4 w-4 text-ec-blue-700" />
+                      )}
+                      <span className="truncate">
+                        {parsingRup
+                          ? 'Extrayendo CPCs y estado RUP…'
+                          : rupFileName || 'Seleccionar Certificado RUP (.pdf · máx. 5 MB)'}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".pdf,application/pdf"
+                        onChange={(e) => void handleRupPdfChange(e)}
+                        className="hidden"
+                      />
+                    </label>
 
                     <div>
                       <label className="block text-[11px] font-medium text-slate-700">
-                        Agregar CPCs adicionales si tu PDF está escaneado (separados por coma)
+                        O pega el texto / tabla de CPCs del Certificado RUP (opcional)
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={rupPastedText}
+                        onChange={(e) => setRupPastedText(e.target.value)}
+                        placeholder="Ej. RUC: 1791234567001 · Estado: HABILITADO · CPC 452300011 Equipos de cómputo · CPC 831410011 Consultoría informática…"
+                        className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs focus:border-ec-blue-700 focus:outline-none"
+                      />
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={parsingRup || (!rupPdfBase64 && rupPastedText.trim().length < 10)}
+                          onClick={() =>
+                            void runRupPreview({
+                              pdfBase64: rupPdfBase64,
+                              fileName: rupFileName || undefined,
+                              pastedText: rupPastedText,
+                            })
+                          }
+                          className="min-h-[38px] rounded-md border border-ec-blue-700/40 bg-white px-3 py-1.5 text-xs font-semibold text-ec-blue-900 hover:bg-ec-blue-50 disabled:opacity-45"
+                        >
+                          Previsualizar extracción
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3 rounded-md border border-slate-200 bg-slate-50/70 p-4 lg:col-span-7">
+                    {!rupPreview ? (
+                      <p className="text-xs text-slate-600">
+                        Sube tu Certificado RUP en PDF o pega el texto del SOCE y pulsa{' '}
+                        <strong>Previsualizar extracción</strong> para revisar el RUC, estado RUP y
+                        los códigos CPC detectados antes de guardarlos en la Bóveda.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        <div className="grid gap-2 sm:grid-cols-3">
+                          <div>
+                            <p className="text-[11px] font-medium text-slate-500">RUC detectado</p>
+                            <p className="font-mono text-xs font-semibold text-ec-ink tabular-nums">
+                              {rupPreview.rucDetected || 'No detectado'}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] font-medium text-slate-500">Estado RUP</p>
+                            <p
+                              className={`text-xs font-semibold ${
+                                rupPreview.rupStatus === 'HABILITADO'
+                                  ? 'text-emerald-700'
+                                  : rupPreview.rupStatus === 'NO_HABILITADO'
+                                    ? 'text-ec-red-700'
+                                    : 'text-amber-700'
+                              }`}
+                            >
+                              {rupPreview.rupStatus}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-[11px] font-medium text-slate-500">
+                              Emisión / N.° Cert.
+                            </p>
+                            <p className="font-mono text-xs text-slate-800 tabular-nums">
+                              {rupPreview.issuedAt || 'Hoy'}
+                              {rupPreview.rupNumber ? ` · ${rupPreview.rupNumber}` : ''}
+                            </p>
+                          </div>
+                        </div>
+
+                        {rupPreview.warnings.length > 0 && (
+                          <div className="space-y-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                            {rupPreview.warnings.map((w, idx) => (
+                              <p key={idx}>{w}</p>
+                            ))}
+                          </div>
+                        )}
+
+                        <div>
+                          <p className="text-[11px] font-semibold text-slate-700">
+                            CPCs detectados automáticamente ({rupPreview.enabledCpcs.length})
+                          </p>
+                          <p className="mt-1 font-mono text-xs text-ec-blue-900 tabular-nums">
+                            {rupPreview.enabledCpcs.length > 0
+                              ? rupPreview.enabledCpcs.join(' · ')
+                              : 'Ninguno detectado automáticamente.'}
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-700">
+                            Agregar CPCs adicionales si tu PDF está escaneado (separados por coma)
+                          </label>
+                          <input
+                            type="text"
+                            value={rupManualCpcs}
+                            onChange={(e) => setRupManualCpcs(e.target.value)}
+                            placeholder="Ej. 452300011, 831410011"
+                            className="mt-1 min-h-[38px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRupPreview(null);
+                              setRupFileName('');
+                              setRupPdfBase64(undefined);
+                            }}
+                            className="min-h-[38px] rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+                          >
+                            Descartar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={importingRup}
+                            onClick={() => void handleConfirmImportRup()}
+                            className="min-h-[38px] rounded-md bg-ec-blue-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-ec-blue-700 disabled:opacity-50"
+                          >
+                            {importingRup
+                              ? 'Importando y sincronizando…'
+                              : 'Confirmar e importar RUP a Bóveda y Onboarding'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid gap-6 lg:grid-cols-12">
+                <div className="space-y-4 lg:col-span-7">
+                  <div className="rounded-lg border border-slate-200 bg-white p-4">
+                    <p className="text-xs font-semibold text-slate-900">
+                      CPCs habilitados en tu RUP ({vault?.rupEnabledCpcs.length ?? 0})
+                    </p>
+                    {vault && vault.rupEnabledCpcs.length > 0 ? (
+                      <p className="mt-1 font-mono text-xs text-slate-700 tabular-nums">
+                        {vault.rupEnabledCpcs.join(' · ')}
+                      </p>
+                    ) : (
+                      <p className="mt-1 text-xs text-amber-700">
+                        Aún no registras los códigos CPC de tu RUP. Usa el importador de PDF
+                        superior o registra un documento categoría RUP en el formulario derecho para
+                        validar compatibilidad automática en cada pliego.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Filtros de ámbito y búsqueda */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3">
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          { id: 'ALL', label: 'Todos' },
+                          { id: 'REUSABLE', label: 'Reutilizables' },
+                          { id: 'PROCESS_SPECIFIC', label: 'Por proceso SOCE' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setSelectedScopeFilter(opt.id)}
+                          className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                            selectedScopeFilter === opt.id
+                              ? 'bg-ec-blue-900 text-white'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="relative min-w-[200px] flex-1 sm:max-w-xs">
+                      <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                      <input
+                        type="text"
+                        value={vaultSearch}
+                        onChange={(e) => setVaultSearch(e.target.value)}
+                        placeholder="Buscar título, archivo o categoría…"
+                        className="w-full rounded-md border border-slate-300 py-1.5 pl-8 pr-3 text-xs focus:border-ec-blue-700 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Tabla de documentos con descarga autenticada, reemplazo versionado e historial */}
+                  <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                    <table className="w-full text-left text-sm">
+                      <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                        <tr>
+                          <th className="px-4 py-3">Documento, carpeta y versión</th>
+                          <th className="px-4 py-3">Vigencia</th>
+                          <th className="px-4 py-3">Estado</th>
+                          <th className="px-4 py-3 text-right">Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {(() => {
+                          const q = vaultSearch.trim().toLowerCase();
+                          const filteredItems = (vault?.items ?? []).filter((item) => {
+                            if (selectedFolder !== 'ALL' && item.folderCode !== selectedFolder) {
+                              return false;
+                            }
+                            if (
+                              selectedScopeFilter === 'REUSABLE' &&
+                              item.reusabilityScope === 'PROCESS_SPECIFIC'
+                            ) {
+                              return false;
+                            }
+                            if (
+                              selectedScopeFilter === 'PROCESS_SPECIFIC' &&
+                              item.reusabilityScope !== 'PROCESS_SPECIFIC'
+                            ) {
+                              return false;
+                            }
+                            if (q) {
+                              const hay = `${item.title} ${item.category} ${item.fileName ?? ''} ${item.folderCode}`.toLowerCase();
+                              if (!hay.includes(q)) return false;
+                            }
+                            return true;
+                          });
+
+                          if (filteredItems.length === 0) {
+                            return (
+                              <tr>
+                                <td
+                                  colSpan={4}
+                                  className="px-4 py-8 text-center text-xs text-slate-500"
+                                >
+                                  {vault && vault.items.length > 0
+                                    ? 'No hay documentos que coincidan con el filtro o carpeta seleccionada.'
+                                    : 'Tu bóveda está vacía. Registra tu RUP, RUC, SRI, IESS y Perfil de Integridad para automatizar la revisión de cada oferta.'}
+                                </td>
+                              </tr>
+                            );
+                          }
+
+                          return filteredItems.map((item) => {
+                            const folderLabel =
+                              VAULT_FOLDERS_UI.find((f) => f.code === item.folderCode)
+                                ?.shortLabel ?? item.folderCode;
+                            const sizeText = formatFileSize(item.fileSizeBytes);
+                            return (
+                              <tr key={item.id} className="hover:bg-slate-50/60">
+                                <td className="px-4 py-3">
+                                  <p className="font-medium text-slate-900">
+                                    {item.title}{' '}
+                                    <span className="font-mono text-[11px] font-semibold text-ec-blue-800">
+                                      v{item.currentVersion}
+                                    </span>
+                                  </p>
+                                  <p className="mt-0.5 text-xs text-slate-500">
+                                    {folderLabel} · {item.category} ·{' '}
+                                    {formatScopeLabel(item.reusabilityScope)}
+                                  </p>
+                                  {item.fileName && (
+                                    <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                                      {item.fileName}
+                                      {sizeText ? ` · ${sizeText}` : ''}
+                                    </p>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                                  <p>{formatShortDate(item.expiresAt)}</p>
+                                  {item.daysRemaining !== null && (
+                                    <p
+                                      className={`mt-0.5 text-[11px] font-medium ${
+                                        item.daysRemaining <= 0
+                                          ? 'text-ec-red-700'
+                                          : item.daysRemaining <= 7
+                                            ? 'text-ec-red-700'
+                                            : item.daysRemaining <= 30
+                                              ? 'text-amber-700'
+                                              : 'text-slate-500'
+                                      }`}
+                                    >
+                                      {item.daysRemaining <= 0
+                                        ? `Vencido hace ${Math.abs(item.daysRemaining)} d`
+                                        : `En ${item.daysRemaining} d`}
+                                    </p>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3 whitespace-nowrap">
+                                  {renderVaultStatus(item.status)}
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  <div className="flex flex-wrap justify-end gap-1.5">
+                                    {item.hasFile && (
+                                      <button
+                                        type="button"
+                                        disabled={downloadingItemId === item.id}
+                                        onClick={() => void handleDownloadVaultItem(item)}
+                                        title="Descargar respaldo autenticado"
+                                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-ec-blue-900 hover:bg-ec-blue-50 disabled:opacity-50"
+                                      >
+                                        {downloadingItemId === item.id ? (
+                                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                        ) : (
+                                          <Download className="h-3.5 w-3.5" />
+                                        )}
+                                        Descargar
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => openReplaceModal(item)}
+                                      title="Reemplazar archivo o fechas archivando la versión actual"
+                                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                    >
+                                      <Upload className="h-3.5 w-3.5" />
+                                      Reemplazar
+                                    </button>
+                                    {item.archivedVersionsCount > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => void openVersionsModal(item)}
+                                        title="Ver historial de versiones archivadas"
+                                        className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                      >
+                                        <History className="h-3.5 w-3.5" />
+                                        <span className="font-mono tabular-nums">
+                                          {item.archivedVersionsCount + 1}
+                                        </span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleDeleteVaultItem(item.id)}
+                                      title="Retirar de la bóveda"
+                                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-red-50 hover:text-red-700"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          });
+                        })()}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                {/* Formulario lateral de registro en 6 carpetas con auto-vencimiento */}
+                <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5">
+                  <h3 className="text-sm font-semibold text-ec-blue-950">
+                    Registrar documento habilitante en Bóveda
+                  </h3>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Todos los documentos quedan aislados exclusivamente para{' '}
+                    <strong>{vault?.organization?.name || 'la empresa activa'}</strong>.
+                  </p>
+
+                  <form onSubmit={(e) => void handleSaveVaultItem(e)} className="mt-4 space-y-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700">Categoría</label>
+                      <select
+                        value={vaultCategory}
+                        onChange={(e) =>
+                          handleVaultCategoryChange(
+                            e.target.value as SupplierVaultItemDto['category'],
+                          )
+                        }
+                        className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+                      >
+                        {VAULT_CATEGORIES.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700">
+                          Carpeta de Bóveda
+                        </label>
+                        <select
+                          value={vaultFolderCode}
+                          onChange={(e) =>
+                            handleVaultFolderChange(e.target.value as VaultFolderCode)
+                          }
+                          className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                        >
+                          {VAULT_FOLDERS_UI.map((f) => (
+                            <option key={f.code} value={f.code}>
+                              {f.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700">
+                          Ámbito de uso
+                        </label>
+                        <select
+                          value={vaultReusabilityScope}
+                          onChange={(e) =>
+                            setVaultReusabilityScope(e.target.value as VaultReusabilityScope)
+                          }
+                          className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                        >
+                          <option value="REUSABLE_PERMANENT">Reutilizable permanente</option>
+                          <option value="REUSABLE_PERIODIC">Reutilizable periódico</option>
+                          <option value="PROCESS_SPECIFIC">Específico de proceso SOCE</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Nombre o referencia del documento
                       </label>
                       <input
                         type="text"
-                        value={rupManualCpcs}
-                        onChange={(e) => setRupManualCpcs(e.target.value)}
-                        placeholder="Ej. 452300011, 831410011"
-                        className="mt-1 min-h-[38px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                        required
+                        value={vaultTitle}
+                        onChange={(e) => setVaultTitle(e.target.value)}
+                        placeholder="Ej. Certificado de Cumplimiento Tributario SRI Abril 2026"
+                        className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
                       />
                     </div>
 
-                    <div className="flex flex-wrap justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRupPreview(null);
-                          setRupFileName('');
-                          setRupPdfBase64(undefined);
-                        }}
-                        className="min-h-[38px] rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
-                      >
-                        Descartar
-                      </button>
-                      <button
-                        type="button"
-                        disabled={importingRup}
-                        onClick={() => void handleConfirmImportRup()}
-                        className="min-h-[38px] rounded-md bg-ec-blue-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-ec-blue-700 disabled:opacity-50"
-                      >
-                        {importingRup
-                          ? 'Importando y sincronizando…'
-                          : 'Confirmar e importar RUP a Bóveda y Onboarding'}
-                      </button>
+                    {vaultCategory === 'RUP' && (
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700">
+                          CPCs habilitados en tu RUP (separados por coma)
+                        </label>
+                        <input
+                          type="text"
+                          value={vaultCpcsText}
+                          onChange={(e) => setVaultCpcsText(e.target.value)}
+                          placeholder="452300011, 831410011, 35290"
+                          className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs tabular-nums"
+                        />
+                        <p className="mt-1 text-[11px] text-slate-500">
+                          Se cruzan automáticamente contra el CPC de cada pliego que analices.
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700">
+                          Fecha emisión
+                        </label>
+                        <input
+                          type="date"
+                          value={vaultIssuedAt}
+                          onChange={(e) => setVaultIssuedAt(e.target.value)}
+                          className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 px-2.5 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700">
+                          Fecha vencimiento (opcional)
+                        </label>
+                        <input
+                          type="date"
+                          value={vaultExpiresAt}
+                          onChange={(e) => setVaultExpiresAt(e.target.value)}
+                          className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 px-2.5 py-2 text-xs"
+                        />
+                      </div>
                     </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
 
-          <div className="grid gap-6 lg:grid-cols-12">
-          <div className="space-y-4 lg:col-span-7">
-            <div className="rounded-lg border border-slate-200 bg-white p-4">
-              <p className="text-xs font-semibold text-slate-900">
-                CPCs habilitados en tu RUP ({vault?.rupEnabledCpcs.length ?? 0})
-              </p>
-              {vault && vault.rupEnabledCpcs.length > 0 ? (
-                <p className="mt-1 font-mono text-xs text-slate-700 tabular-nums">
-                  {vault.rupEnabledCpcs.join(' · ')}
-                </p>
-              ) : (
-                <p className="mt-1 text-xs text-amber-700">
-                  Aún no registras los códigos CPC de tu RUP. Usa el importador de PDF superior o
-                  registra un documento categoría RUP en el formulario derecho para validar
-                  compatibilidad automática en cada pliego.
-                </p>
-              )}
-            </div>
+                    {(() => {
+                      const catMeta = VAULT_CATEGORIES.find((c) => c.code === vaultCategory);
+                      const autoDays = catMeta?.defaultValidityDays ?? null;
+                      if (!autoDays) return null;
+                      const previewIso = !vaultExpiresAt
+                        ? computePreviewExpiryDate(vaultIssuedAt, autoDays)
+                        : null;
+                      return (
+                        <p className="text-[11px] text-ec-blue-800">
+                          {previewIso
+                            ? `Caducidad automática estimada: ${previewIso} (+${autoDays} días desde emisión).`
+                            : `Vigencia periódica estándar: ${autoDays} días. Si ingresas la fecha de emisión y dejas el vencimiento vacío, se calculará automáticamente.`}
+                        </p>
+                      );
+                    })()}
 
-            <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                  <tr>
-                    <th className="px-4 py-3">Categoría y documento</th>
-                    <th className="px-4 py-3">Vencimiento</th>
-                    <th className="px-4 py-3">Estado</th>
-                    <th className="px-4 py-3 text-right">Acción</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {!vault || vault.items.length === 0 ? (
-                    <tr>
-                      <td colSpan={4} className="px-4 py-8 text-center text-xs text-slate-500">
-                        Tu bóveda está vacía. Registra tu RUP, RUC, SRI, IESS y Perfil de Integridad
-                        para automatizar la revisión de cada oferta.
-                      </td>
-                    </tr>
-                  ) : (
-                    vault.items.map((item) => (
-                      <tr key={item.id} className="hover:bg-slate-50/60">
-                        <td className="px-4 py-3">
-                          <p className="font-medium text-slate-900">{item.title}</p>
-                          <p className="mt-0.5 text-xs text-slate-500">
-                            {item.category}
-                            {item.fileName ? ` · ${item.fileName}` : ''}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums">
-                          {formatShortDate(item.expiresAt)}
-                        </td>
-                        <td className="px-4 py-3">{renderVaultStatus(item.status)}</td>
-                        <td className="px-4 py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteVaultItem(item.id)}
-                            className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-red-50 hover:text-red-700"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                            Quitar
-                          </button>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700">
+                        Archivo de respaldo (PDF, Word, Excel, imagen · máx. 5 MB)
+                      </label>
+                      <input
+                        type="file"
+                        onChange={(e) => void handleVaultFileChange(e)}
+                        className="mt-1 block w-full text-xs text-slate-600 file:mr-3 file:rounded-md file:border file:border-slate-300 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-700 hover:file:bg-slate-50"
+                      />
+                    </div>
 
-          <div className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-5">
-            <h3 className="text-sm font-semibold text-slate-900">
-              Registrar documento habilitante en Bóveda
-            </h3>
-            <p className="mt-1 text-xs text-slate-500">
-              Todos los documentos quedan aislados exclusivamente para{' '}
-              <strong>{vault?.organization?.name || 'la empresa activa'}</strong>.
-            </p>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700">Notas</label>
+                      <input
+                        type="text"
+                        value={vaultNotes}
+                        onChange={(e) => setVaultNotes(e.target.value)}
+                        placeholder="Observaciones o número de certificado…"
+                        className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                      />
+                    </div>
 
-            <form onSubmit={(e) => void handleSaveVaultItem(e)} className="mt-4 space-y-3">
-              <div>
-                <label className="block text-xs font-medium text-slate-700">Categoría</label>
-                <select
-                  value={vaultCategory}
-                  onChange={(e) =>
-                    setVaultCategory(e.target.value as SupplierVaultItemDto['category'])
-                  }
-                  className="mt-1 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
-                >
-                  {VAULT_CATEGORIES.map((c) => (
-                    <option key={c.code} value={c.code}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700">
-                  Nombre o referencia del documento
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={vaultTitle}
-                  onChange={(e) => setVaultTitle(e.target.value)}
-                  placeholder="Ej. Certificado RUP vigente 2026 / Acta entrega-recepción GAD"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
-
-              {vaultCategory === 'RUP' && (
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    CPCs habilitados en tu RUP (separados por coma)
-                  </label>
-                  <input
-                    type="text"
-                    value={vaultCpcsText}
-                    onChange={(e) => setVaultCpcsText(e.target.value)}
-                    placeholder="452300011, 831410011, 35290"
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-xs tabular-nums"
-                  />
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Se cruzan automáticamente contra el CPC de cada pliego que analices.
-                  </p>
-                </div>
-              )}
-
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">Fecha emisión</label>
-                  <input
-                    type="date"
-                    value={vaultIssuedAt}
-                    onChange={(e) => setVaultIssuedAt(e.target.value)}
-                    className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-2 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Fecha vencimiento
-                  </label>
-                  <input
-                    type="date"
-                    value={vaultExpiresAt}
-                    onChange={(e) => setVaultExpiresAt(e.target.value)}
-                    className="mt-1 w-full rounded-md border border-slate-300 px-2.5 py-2 text-xs"
-                  />
+                    <button
+                      type="submit"
+                      disabled={savingVault}
+                      className="min-h-[42px] w-full rounded-md bg-ec-blue-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-ec-blue-700 disabled:opacity-50"
+                    >
+                      {savingVault ? 'Guardando en bóveda…' : 'Guardar documento en bóveda'}
+                    </button>
+                  </form>
                 </div>
               </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700">
-                  Archivo de respaldo (opcional, máx. 3 MB)
-                </label>
-                <input
-                  type="file"
-                  onChange={(e) => void handleVaultFileChange(e)}
-                  className="mt-1 block w-full text-xs text-slate-600 file:mr-3 file:rounded-md file:border file:border-slate-300 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-700 hover:file:bg-slate-50"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700">Notas</label>
-                <input
-                  type="text"
-                  value={vaultNotes}
-                  onChange={(e) => setVaultNotes(e.target.value)}
-                  placeholder="Observaciones o número de certificado…"
-                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={savingVault}
-                className="min-h-[42px] w-full rounded-md bg-ec-blue-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-ec-blue-700 disabled:opacity-50"
-              >
-                {savingVault ? 'Guardando en bóveda…' : 'Guardar documento en bóveda'}
-              </button>
-            </form>
-          </div>
-          </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2067,6 +2672,275 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Bloque 16: Reemplazar documento archivando versión anterior */}
+      {replaceTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-lg rounded-lg border border-slate-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs font-semibold text-ec-blue-800">
+                  Actualización versionada · v{replaceTarget.currentVersion} → v
+                  {replaceTarget.currentVersion + 1}
+                </p>
+                <h3 className="mt-0.5 text-base font-bold text-ec-blue-950">
+                  Reemplazar documento en Bóveda
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReplaceTarget(null)}
+                aria-label="Cerrar modal de reemplazo"
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <p className="mt-2 text-xs text-slate-600">
+              La versión vigente (v{replaceTarget.currentVersion}) y su huella SHA-256 se archivarán
+              automáticamente en el historial de auditoría.
+            </p>
+
+            <form onSubmit={(e) => void handleSubmitReplace(e)} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Título / referencia del documento
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={replaceTitle}
+                  onChange={(e) => setReplaceTitle(e.target.value)}
+                  className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Carpeta</label>
+                  <select
+                    value={replaceFolderCode}
+                    onChange={(e) => setReplaceFolderCode(e.target.value as VaultFolderCode)}
+                    className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  >
+                    {VAULT_FOLDERS_UI.map((f) => (
+                      <option key={f.code} value={f.code}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">Ámbito</label>
+                  <select
+                    value={replaceScope}
+                    onChange={(e) => setReplaceScope(e.target.value as VaultReusabilityScope)}
+                    className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  >
+                    <option value="REUSABLE_PERMANENT">Reutilizable permanente</option>
+                    <option value="REUSABLE_PERIODIC">Reutilizable periódico</option>
+                    <option value="PROCESS_SPECIFIC">Específico de proceso SOCE</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Nueva fecha de emisión
+                  </label>
+                  <input
+                    type="date"
+                    value={replaceIssuedAt}
+                    onChange={(e) => setReplaceIssuedAt(e.target.value)}
+                    className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 px-2.5 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700">
+                    Nueva fecha de vencimiento (opcional)
+                  </label>
+                  <input
+                    type="date"
+                    value={replaceExpiresAt}
+                    onChange={(e) => setReplaceExpiresAt(e.target.value)}
+                    className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 px-2.5 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Nuevo archivo de respaldo (opcional · máx. 5 MB)
+                </label>
+                <input
+                  type="file"
+                  onChange={(e) => void handleReplaceFileChange(e)}
+                  className="mt-1 block w-full text-xs text-slate-600 file:mr-3 file:rounded-md file:border file:border-slate-300 file:bg-white file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-slate-700"
+                />
+                {replaceFileName && (
+                  <p className="mt-1 font-mono text-[11px] text-ec-blue-800">
+                    Seleccionado: {replaceFileName}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700">
+                  Motivo de la renovación / reemplazo
+                </label>
+                <input
+                  type="text"
+                  value={replaceReason}
+                  onChange={(e) => setReplaceReason(e.target.value)}
+                  placeholder="Ej. Renovación mensual Certificado SRI / IESS sin mora"
+                  className="mt-1 min-h-[40px] w-full rounded-md border border-slate-300 px-3 py-2 text-xs"
+                />
+              </div>
+
+              <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setReplaceTarget(null)}
+                  className="min-h-[40px] rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={replacingItem}
+                  className="min-h-[40px] rounded-md bg-ec-blue-900 px-4 py-2 text-xs font-semibold text-white hover:bg-ec-blue-700 disabled:opacity-50"
+                >
+                  {replacingItem
+                    ? 'Archivando y actualizando…'
+                    : `Guardar como v${replaceTarget.currentVersion + 1}`}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Bloque 16: Historial de versiones archivadas */}
+      {versionsTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-2xl rounded-lg border border-slate-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="font-mono text-xs font-semibold text-ec-blue-800">
+                  Historial de versiones · {versionsTarget.category}
+                </p>
+                <h3 className="mt-0.5 text-base font-bold text-ec-blue-950">
+                  {versionsTarget.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVersionsTarget(null)}
+                aria-label="Cerrar historial"
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3">
+              <div className="rounded-md border border-ec-blue-200 bg-ec-blue-50/70 p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-semibold text-ec-blue-950">
+                      Versión vigente: v{versionsTarget.currentVersion}
+                      {versionsTarget.fileName ? ` · ${versionsTarget.fileName}` : ''}
+                    </p>
+                    <p className="mt-0.5 font-mono text-[11px] text-slate-600 tabular-nums">
+                      Vence: {formatShortDate(versionsTarget.expiresAt)}
+                      {versionsTarget.sha256Hash
+                        ? ` · SHA-256 ${versionsTarget.sha256Hash.slice(0, 14)}…`
+                        : ''}
+                    </p>
+                  </div>
+                  {versionsTarget.hasFile && (
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadVaultItem(versionsTarget)}
+                      className="inline-flex items-center gap-1 rounded border border-ec-blue-700/40 bg-white px-2.5 py-1 text-xs font-semibold text-ec-blue-900 hover:bg-ec-blue-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Descargar v{versionsTarget.currentVersion}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {versionsLoading ? (
+                <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Cargando versiones archivadas…
+                </div>
+              ) : versionsList.length === 0 ? (
+                <p className="py-6 text-center text-xs text-slate-500">
+                  No existen versiones anteriores archivadas para este documento.
+                </p>
+              ) : (
+                <div className="max-h-72 overflow-y-auto rounded-md border border-slate-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 bg-slate-50 font-medium text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2">Versión</th>
+                        <th className="px-3 py-2">Archivo y motivo</th>
+                        <th className="px-3 py-2">Archivada</th>
+                        <th className="px-3 py-2 text-right">Respaldo</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {versionsList.map((v) => (
+                        <tr key={v.id} className="hover:bg-slate-50/60">
+                          <td className="px-3 py-2.5 font-mono font-semibold text-slate-800">
+                            v{v.versionNumber}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <p className="font-medium text-slate-900">
+                              {v.fileName || v.title}
+                            </p>
+                            <p className="text-[11px] text-slate-500">
+                              {v.replacedReason || 'Versión archivada'}
+                              {v.sha256Hash ? ` · SHA-256 ${v.sha256Hash.slice(0, 10)}…` : ''}
+                            </p>
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-slate-600 tabular-nums whitespace-nowrap">
+                            {formatShortDate(v.archivedAt)}
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            {v.hasFile ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleDownloadVersion(
+                                    versionsTarget.id,
+                                    v.versionNumber,
+                                    v.fileName || `${versionsTarget.category}_v${v.versionNumber}.pdf`,
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-ec-blue-900 hover:bg-ec-blue-50"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                Descargar
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">Sin archivo</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
