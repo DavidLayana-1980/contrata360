@@ -3,6 +3,7 @@ import {
   BookOpenCheck,
   Briefcase,
   Building2,
+  CalendarRange,
   ClipboardCheck,
   CreditCard,
   FileCheck2,
@@ -33,6 +34,7 @@ export type WorkspaceSection =
   | 'supplier'
   | 'normative'
   | 'radar'
+  | 'planning'
   | 'processes'
   | 'contracts'
   | 'templates'
@@ -123,6 +125,15 @@ export function WorkspaceSidebar({
       label: 'Radar Compras y DE 193',
       icon: Radar,
       meta: '$10k',
+    },
+    {
+      id: 'planning',
+      label:
+        mode === 'SUPPLIER' || mode === 'CONSULTANT_MULTI_RUC'
+          ? 'Alertas y Mercado'
+          : 'PAC, Mercado y Alertas',
+      icon: CalendarRange,
+      meta: 'Art. 22/149',
     },
     {
       id: 'processes',

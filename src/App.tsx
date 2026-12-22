@@ -52,7 +52,9 @@ const SECTION_LABELS: Record<WorkspaceSection, string> = {
   templates: 'Plantillas Institucionales (.docx) y Antivirus Normativo',
   audit: 'Auditoría CGE y Banco de Buenas Prácticas',
   plans: 'Planes y Permisos',
+  planning: 'Fase Preparatoria (PAC / Estudio de Mercado)',
 };
+
 
 export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);

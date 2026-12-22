@@ -265,6 +265,45 @@ export const receptionActTypeEnum = pgEnum('reception_act_type', [
   'UNICA',
 ]);
 
+// Bloque 11: Plan Anual de Contratación (PAC Art. 22 LOSNCP) y Estudio de Mercado (Art. 149 RGLOSNCP)
+export const pacQuarterEnum = pgEnum('pac_quarter', ['C1', 'C2', 'C3']);
+
+export const pacItemStatusEnum = pgEnum('pac_item_status', [
+  'PLANNED',
+  'CERTIFIED',
+  'IN_PROCESS',
+  'EXECUTED',
+  'REFORMED_OUT',
+]);
+
+export const pacReformTypeEnum = pgEnum('pac_reform_type', [
+  'INCREMENTO',
+  'REDUCCION',
+  'REPROGRAMACION_CUATRIMESTRE',
+  'ELIMINACION',
+  'INCLUSION',
+]);
+
+export const marketQuoteSourceEnum = pgEnum('market_quote_source', [
+  'PROFORMA_PROVEEDOR',
+  'HISTORICO_SERCOP',
+  'CATALOGO_REFERENCIAL',
+  'COTIZACION_INTERNACIONAL',
+]);
+
+export const marketSelectionMethodEnum = pgEnum('market_selection_method', [
+  'MEDIANA',
+  'PROMEDIO',
+  'MENOR_VALOR',
+  'PROMEDIO_SIN_ATIPICOS',
+]);
+
+export const marketComplianceStatusEnum = pgEnum('market_compliance_status', [
+  'CONFORME_ART149',
+  'OBSERVADO_MIN_PROFORMAS',
+  'ALERTA_DISPERSION',
+]);
+
 // ============================================================================
 // 1. IDENTIDAD, SESIONES REVOCABLES Y MULTI-TENANCY CONFIGURABLE POR ENTIDAD
 // ============================================================================
@@ -899,7 +938,7 @@ export const bidAnalyses = pgTable(
       .notNull()
       .default([]),
     evaluationParamsJson: jsonb('evaluation_params_json')
-      .$type<Array<Record<string, unknown>>>()
+    .$type<Array<Record<string, unknown>>>()
       .notNull()
       .default([]),
     riskAlertsJson: jsonb('risk_alerts_json')
@@ -1570,6 +1609,163 @@ export const contractReceptionActs = pgTable(
 );
 
 // ============================================================================
+// 16. FASE PREPARATORIA: PAC ART. 22 LOSNCP, ESTUDIO DE MERCADO ART. 149 Y ALERTAS
+// ============================================================================
+
+export const pacItems = pgTable(
+  'pac_items',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    ownerUserId: integer('owner_user_id')
+      .references(() => users.id)
+      .notNull(),
+    fiscalYear: integer('fiscal_year').notNull().default(2026),
+    pacCode: text('pac_code').notNull(),
+    budgetLineCode: text('budget_line_code').notNull(), // Partida presupuestaria (ej. 530405)
+    cpcCode: text('cpc_code').notNull(), // 9 dígitos CPC
+    description: text('description').notNull(),
+    purchaseType: text('purchase_type').notNull().default('BIEN'), // BIEN | SERVICIO | OBRA | CONSULTORIA
+    procedureType: procedureTypeEnum('procedure_type').notNull(),
+    quarter: pacQuarterEnum('quarter').notNull().default('C1'),
+    plannedBudgetUsd: numeric('planned_budget_usd', { precision: 14, scale: 2 }).notNull(),
+    committedBudgetUsd: numeric('committed_budget_usd', { precision: 14, scale: 2 })
+      .notNull()
+      .default('0.00'),
+    status: pacItemStatusEnum('status').notNull().default('PLANNED'),
+    linkedProcessId: integer('linked_process_id').references(() => processes.id, {
+      onDelete: 'set null',
+    }),
+    certificationNumber: text('certification_number'),
+    certifiedAt: timestamp('certified_at'),
+    certificationSha256: text('certification_sha256'),
+    notes: text('notes'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_pac_items_org_year').on(table.organizationId, table.fiscalYear, table.quarter),
+    index('idx_pac_items_owner_year').on(table.ownerUserId, table.fiscalYear),
+    index('idx_pac_items_cpc').on(table.cpcCode),
+  ],
+);
+
+export const pacReforms = pgTable(
+  'pac_reforms',
+  {
+    id: serial('id').primaryKey(),
+    pacItemId: integer('pac_item_id')
+      .references(() => pacItems.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
+    }),
+    reformResolutionNumber: text('reform_resolution_number').notNull(),
+    reformType: pacReformTypeEnum('reform_type').notNull(),
+    previousBudgetUsd: numeric('previous_budget_usd', { precision: 14, scale: 2 }).notNull(),
+    newBudgetUsd: numeric('new_budget_usd', { precision: 14, scale: 2 }).notNull(),
+    previousQuarter: pacQuarterEnum('previous_quarter').notNull(),
+    newQuarter: pacQuarterEnum('new_quarter').notNull(),
+    justification: text('justification').notNull(),
+    sha256Hash: text('sha256_hash').notNull(),
+    approvedByUserId: integer('approved_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_pac_reforms_item').on(table.pacItemId, table.createdAt)],
+);
+
+export const marketStudies = pgTable(
+  'market_studies',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    ownerUserId: integer('owner_user_id')
+      .references(() => users.id)
+      .notNull(),
+    pacItemId: integer('pac_item_id').references(() => pacItems.id, {
+      onDelete: 'set null',
+    }),
+    processId: integer('process_id').references(() => processes.id, {
+      onDelete: 'set null',
+    }),
+    studyCode: text('study_code').notNull(),
+    title: text('title').notNull(),
+    cpcCode: text('cpc_code').notNull(),
+    purchaseType: text('purchase_type').notNull().default('BIEN'),
+    selectionMethod: marketSelectionMethodEnum('selection_method')
+      .notNull()
+      .default('PROMEDIO_SIN_ATIPICOS'),
+    computedBudgetUsd: numeric('computed_budget_usd', { precision: 14, scale: 2 }).notNull(),
+    minQuoteUsd: numeric('min_quote_usd', { precision: 14, scale: 2 }).notNull(),
+    maxQuoteUsd: numeric('max_quote_usd', { precision: 14, scale: 2 }).notNull(),
+    meanQuoteUsd: numeric('mean_quote_usd', { precision: 14, scale: 2 }).notNull(),
+    medianQuoteUsd: numeric('median_quote_usd', { precision: 14, scale: 2 }).notNull(),
+    dispersionPct: numeric('dispersion_pct', { precision: 6, scale: 2 }).notNull().default('0.00'),
+    outlierCount: integer('outlier_count').notNull().default(0),
+    legalComplianceStatus: marketComplianceStatusEnum('legal_compliance_status')
+      .notNull()
+      .default('CONFORME_ART149'),
+    technicalJustification: text('technical_justification').notNull(),
+    integritySha256: text('integrity_sha256').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_market_studies_org').on(table.organizationId, table.createdAt),
+    index('idx_market_studies_owner').on(table.ownerUserId, table.createdAt),
+  ],
+);
+
+export const marketStudyQuotes = pgTable(
+  'market_study_quotes',
+  {
+    id: serial('id').primaryKey(),
+    marketStudyId: integer('market_study_id')
+      .references(() => marketStudies.id, { onDelete: 'cascade' })
+      .notNull(),
+    sourceType: marketQuoteSourceEnum('source_type').notNull().default('PROFORMA_PROVEEDOR'),
+    supplierRuc: text('supplier_ruc').notNull(),
+    supplierName: text('supplier_name').notNull(),
+    quoteNumber: text('quote_number').notNull(),
+    quotedAt: timestamp('quoted_at').notNull(),
+    unitPriceUsd: numeric('unit_price_usd', { precision: 14, scale: 2 }).notNull(),
+    quantity: numeric('quantity', { precision: 12, scale: 2 }).notNull().default('1.00'),
+    subtotalUsd: numeric('subtotal_usd', { precision: 14, scale: 2 }).notNull(),
+    isOutlier: boolean('is_outlier').notNull().default(false),
+    outlierReason: text('outlier_reason'),
+    excludedFromCalculation: boolean('excluded_from_calculation').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('idx_market_quotes_study').on(table.marketStudyId)],
+);
+
+export const alertAcknowledgements = pgTable(
+  'alert_acknowledgements',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    alertKey: text('alert_key').notNull(),
+    note: text('note').notNull().default('Revisado por el responsable'),
+    acknowledgedAt: timestamp('acknowledged_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_alert_ack_user_key').on(table.userId, table.alertKey),
+    index('idx_alert_ack_org').on(table.organizationId),
+  ],
+);
+
+// ============================================================================
 // RELACIONES DRIZZLE
 // ============================================================================
 
@@ -1580,6 +1776,9 @@ export const usersRelations = relations(users, ({ many }) => ({
   sessions: many(userSessions),
   creditLedgerEntries: many(creditLedgerEntries),
   continuityStates: many(commercialContinuityStates),
+  pacItems: many(pacItems),
+  marketStudies: many(marketStudies),
+  alertAcknowledgements: many(alertAcknowledgements),
 }));
 
 export const organizationsRelations = relations(organizations, ({ one, many }) => ({
@@ -1605,6 +1804,8 @@ export const organizationsRelations = relations(organizations, ({ one, many }) =
   contractGuarantees: many(contractGuarantees),
   contractPaymentInstallments: many(contractPaymentInstallments),
   contractReceptionActs: many(contractReceptionActs),
+  pacItems: many(pacItems),
+  marketStudies: many(marketStudies),
 }));
 
 export const subscriptionsRelations = relations(subscriptions, ({ one, many }) => ({
@@ -1637,4 +1838,35 @@ export const processesRelations = relations(processes, ({ one, many }) => ({
   contractGuarantees: many(contractGuarantees),
   contractPaymentInstallments: many(contractPaymentInstallments),
   contractReceptionActs: many(contractReceptionActs),
+  pacItems: many(pacItems),
+  marketStudies: many(marketStudies),
+}));
+
+export const pacItemsRelations = relations(pacItems, ({ one, many }) => ({
+  organization: one(organizations, {
+    fields: [pacItems.organizationId],
+    references: [organizations.id],
+  }),
+  linkedProcess: one(processes, {
+    fields: [pacItems.linkedProcessId],
+    references: [processes.id],
+  }),
+  reforms: many(pacReforms),
+  marketStudies: many(marketStudies),
+}));
+
+export const marketStudiesRelations = relations(marketStudies, ({ one, many }) => ({
+  organization: one(organizations, {
+    fields: [marketStudies.organizationId],
+    references: [organizations.id],
+  }),
+  pacItem: one(pacItems, {
+    fields: [marketStudies.pacItemId],
+    references: [pacItems.id],
+  }),
+  process: one(processes, {
+    fields: [marketStudies.processId],
+    references: [processes.id],
+  }),
+  quotes: many(marketStudyQuotes),
 }));
