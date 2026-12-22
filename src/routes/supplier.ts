@@ -12,13 +12,16 @@ import {
   plans,
   procedureTypeEnum,
   subscriptions,
+  supplierOfferPackages,
   supplierVaultItems,
   supplierVaultItemVersions,
   type BidFieldLocksSnapshot,
   type BidFieldOverrideRecord,
   type BidRiskOverrideRecord,
+  type OfferAnnexDraftItem,
 } from '../db/schema.ts';
 import { getOrCreateUser } from '../db/users.ts';
+import { GeminiConfigurationError, isGeminiConfigured } from '../lib/gemini.ts';
 import { storageAdapter } from '../lib/storage-adapter.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import {
@@ -28,11 +31,24 @@ import {
 } from '../services/entitlements.ts';
 import { consumeCreditsAtomic } from '../services/billing-continuity.ts';
 import {
+  getSupplierEnablementGuide,
+  updateSupplierEnablementStep,
+  type EnablementStepCode,
+} from '../services/enablement-guide.ts';
+import {
   evaluateAndDispatchVaultAlerts,
   getSupplierNotificationPreferences,
   normalizeEcuadorWhatsAppPhone,
   upsertSupplierNotificationPreferences,
 } from '../services/expiration-alerts.ts';
+import {
+  MAX_FIRMAEC_UPLOAD_BYTES,
+  verifyFirmaEcUpload,
+} from '../services/firmaec-verifier.ts';
+import {
+  buildOfferAnnexesZipBuffer,
+  extractPliegoAndGenerateOfferDrafts,
+} from '../services/offer-copilot.ts';
 import {
   analyzePliegoAndTdr,
   computeVaultItemEffectiveStatus,
@@ -1280,5 +1296,1274 @@ supplierRouter.post('/notifications/evaluate', requireAuth, async (req: AuthRequ
   } catch (error: unknown) {
     console.error('Error en POST /api/supplier/notifications/evaluate:', error);
     res.status(500).json({ error: 'No se pudo evaluar y despachar las alertas de vencimiento.' });
+  }
+});
+// ============================================================================
+// 2. MESA DE ANÁLISIS DE PLIEGOS Y TDR PARA OFERENTES
+// ============================================================================
+
+supplierRouter.get('/bids', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const identity = req.user!;
+    const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+    const orgId = parsePositiveInt(req.query['orgId']);
+    if (!orgId) {
+      res.status(400).json({
+        error: 'Selecciona una empresa proveedora o RUC cliente activo para consultar sus análisis de pliegos.',
+      });
+      return;
+    }
+
+    const access = await assertUserCanAccessOrg(dbUser.id, orgId);
+    if (!access.allowed) {
+      res.status(403).json({ error: 'No tienes acceso a las ofertas de esta organización.' });
+      return;
+    }
+
+    const rows = await db
+      .select()
+      .from(bidAnalyses)
+      .where(eq(bidAnalyses.supplierOrgId, orgId))
+      .orderBy(desc(bidAnalyses.updatedAt))
+      .limit(50);
+
+    res.json({
+      bids: rows.map((b) => ({
+        id: b.id,
+        supplierOrgId: b.supplierOrgId,
+        soceCode: b.soceCode,
+        entityName: b.entityName,
+        processTitle: b.processTitle,
+        procedureType: b.procedureType,
+        cpcCode: b.cpcCode,
+        budgetUsd: Number(b.budgetUsd),
+        decision: b.decision,
+        goNoGoReason: b.goNoGoReason,
+        requirementsMatrix: b.requirementsMatrixJson,
+        evaluationParams: b.evaluationParamsJson,
+        riskAlerts: b.riskAlertsJson,
+        generatedQuestions: b.generatedQuestionsJson,
+        fieldLocks: b.fieldLocksJson ?? {},
+        createdAt: b.createdAt.toISOString(),
+        updatedAt: b.updatedAt.toISOString(),
+      })),
+    });
+  } catch (error: unknown) {
+    console.error('Error en GET /api/supplier/bids:', error);
+    res.status(500).json({ error: 'No se pudieron consultar los análisis de pliegos.' });
+  }
+});
+
+const analyzeBidSchema = z.object({
+  organizationId: z.number().int().positive(),
+  soceCode: z.string().trim().min(3).max(80),
+  entityName: z.string().trim().min(3).max(180),
+  processTitle: z.string().trim().min(5).max(240),
+  procedureType: z.enum(procedureTypeEnum.enumValues),
+  cpcCode: z.string().trim().regex(/^\d{5,9}$/, 'El CPC debe tener entre 5 y 9 dígitos.'),
+  budgetUsd: z.number().positive().max(1_000_000_000),
+  tdrFileName: z.string().trim().max(180).optional(),
+  tdrFileBase64: z.string().max(4_800_000).optional(),
+  rawText: z.string().max(160_000).optional(),
+});
+
+supplierRouter.post('/bids/analyze', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const identity = req.user!;
+    const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+    const parsed = analyzeBidSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Verifica los datos del proceso a analizar.',
+      });
+      return;
+    }
+
+    const input = parsed.data;
+    const access = await assertUserCanAccessOrg(dbUser.id, input.organizationId);
+    if (!access.allowed) {
+      res.status(403).json({ error: 'No tienes permiso para analizar ofertas en esta organización.' });
+      return;
+    }
+
+    // Guardia real de entitlement en servidor (Bloque 9)
+    const entitlementCheck = await evaluateEntitlementGuard({
+      userId: dbUser.id,
+      activeOrgId: input.organizationId,
+      featureKey: 'mod.supplier_bid_analyzer',
+      featureLabel: 'Mesa de Análisis de Pliegos y TDR',
+    });
+    if (!entitlementCheck.allowed) {
+      res.status(entitlementCheck.httpStatus).json({
+        error: entitlementCheck.message,
+        code: entitlementCheck.code,
+      });
+      return;
+    }
+
+    // Verificar si la suscripción activa de la organización/usuario opera por créditos mensuales
+    const [meteredSub] = await db
+      .select({
+        id: subscriptions.id,
+        ownerOrgId: subscriptions.ownerOrgId,
+        ownerUserId: subscriptions.ownerUserId,
+        creditBalance: subscriptions.creditBalance,
+        entitlementsJson: plans.entitlementsJson,
+      })
+      .from(subscriptions)
+      .innerJoin(plans, eq(subscriptions.planId, plans.id))
+      .where(
+        and(
+          eq(subscriptions.ownerOrgId, input.organizationId),
+          inArray(subscriptions.status, ['ACTIVE', 'TRIAL']),
+        ),
+      )
+      .orderBy(desc(subscriptions.createdAt))
+      .limit(1);
+
+    const isCreditMetered =
+      Boolean(meteredSub) &&
+      typeof meteredSub.entitlementsJson?.['limit.monthly_bid_credits'] === 'number';
+
+    if (isCreditMetered && meteredSub && meteredSub.creditBalance < 1) {
+      res.status(402).json({
+        error:
+          'Saldo de créditos de análisis agotado (0 disponibles). Recarga un paquete de créditos en Planes y Permisos → Ledger de Créditos.',
+        code: 'CREDIT_BALANCE_INSUFFICIENT',
+        creditBalance: meteredSub.creditBalance,
+      });
+      return;
+    }
+
+    let extractedText = (input.rawText ?? '').trim();
+    let tdrStorageKey: string | null = null;
+
+    if (input.tdrFileBase64) {
+      const buffer = Buffer.from(input.tdrFileBase64, 'base64');
+      if (buffer.byteLength > MAX_DOCX_UPLOAD_BYTES) {
+        res.status(400).json({ error: 'El archivo .docx del Pliego/TDR supera el máximo de 3 MB.' });
+        return;
+      }
+      const docxText = await extractTextFromDocxBuffer(buffer);
+      extractedText = [extractedText, docxText].filter(Boolean).join('\n\n');
+      const safeName = sanitizeFilename(input.tdrFileName || `${input.soceCode}_tdr.docx`);
+      const stored = await storageAdapter.putObject(
+        `bids/org-${input.organizationId}/${Date.now()}-${safeName}`,
+        buffer,
+      );
+      tdrStorageKey = stored.storageKey;
+    }
+
+    if (extractedText.length < 20) {
+      res.status(400).json({
+        error:
+          'Adjunta el archivo .docx del Pliego/TDR o pega el texto de las especificaciones técnicas (mínimo 20 caracteres).',
+      });
+      return;
+    }
+
+    const vaultItems = await db
+      .select()
+      .from(supplierVaultItems)
+      .where(eq(supplierVaultItems.supplierOrgId, input.organizationId));
+
+    const analysis = analyzePliegoAndTdr({
+      soceCode: input.soceCode,
+      entityName: input.entityName,
+      processTitle: input.processTitle,
+      procedureType: input.procedureType,
+      cpcCode: input.cpcCode,
+      budgetUsd: input.budgetUsd,
+      rawText: extractedText,
+      vaultItems,
+    });
+
+    const [created] = await db
+      .insert(bidAnalyses)
+      .values({
+        supplierOrgId: input.organizationId,
+        soceCode: input.soceCode,
+        entityName: input.entityName,
+        processTitle: input.processTitle,
+        procedureType: input.procedureType,
+        cpcCode: input.cpcCode,
+        budgetUsd: input.budgetUsd.toFixed(2),
+        decision: 'ANALYZING',
+        goNoGoReason: analysis.recommendationSummary,
+        tdrStorageKey,
+        requirementsMatrixJson: analysis.requirementsMatrix as unknown as Array<Record<string, unknown>>,
+        evaluationParamsJson: analysis.evaluationParams as unknown as Array<Record<string, unknown>>,
+        riskAlertsJson: analysis.riskAlerts as unknown as Array<Record<string, unknown>>,
+        generatedQuestionsJson: analysis.generatedQuestions as unknown as Array<Record<string, unknown>>,
+        createdByUserId: dbUser.id,
+        updatedAt: new Date(),
+      })
+      .returning();
+
+    // Consumo atómico en ledger de créditos (1 crédito por análisis de pliego/TDR)
+    let creditBalanceAfter: number | null = null;
+    if (isCreditMetered && meteredSub) {
+      const debit = await consumeCreditsAtomic({
+        subscriptionId: meteredSub.id,
+        organizationId: input.organizationId,
+        userId: dbUser.id,
+        cost: 1,
+        txType: 'CONSUME_BID_ANALYSIS',
+        referenceType: 'BID_ANALYSIS',
+        referenceId: String(created.id),
+        idempotencyKey: `bid-analyze:${created.id}`,
+        description: `Análisis de Pliego/TDR ${created.soceCode} (CPC ${created.cpcCode})`,
+        metadata: { soceCode: created.soceCode, cpcCode: created.cpcCode },
+        actorUserId: dbUser.id,
+      });
+
+      if (!debit.ok) {
+        await db.delete(bidAnalyses).where(eq(bidAnalyses.id, created.id));
+        res.status(402).json({
+          error:
+            'Saldo de créditos insuficiente al confirmar el análisis. Recarga créditos en Planes y Permisos.',
+          code: debit.code,
+          creditBalance: debit.currentBalance,
+        });
+        return;
+      }
+      creditBalanceAfter = debit.balanceAfter;
+    }
+
+    await recordAuditEvent({
+      organizationId: input.organizationId,
+      actorUserId: dbUser.id,
+      actorAreaCode: 'PROVEEDOR_OFERTAS',
+      action: 'SUPPLIER_PLIEGO_ANALYZED',
+      entityType: 'bid_analysis',
+      entityId: String(created.id),
+      details: {
+        soceCode: created.soceCode,
+        cpcCode: created.cpcCode,
+        budgetUsd: input.budgetUsd,
+        alertsCount: analysis.riskAlerts.length,
+        recommendedDecision: analysis.recommendedDecision,
+        rupCpcVerified: analysis.rupCpcVerified,
+        creditBalanceAfter,
+      },
+    });
+
+    res.status(201).json({
+      bid: {
+        id: created.id,
+        supplierOrgId: created.supplierOrgId,
+        soceCode: created.soceCode,
+        entityName: created.entityName,
+        processTitle: created.processTitle,
+        procedureType: created.procedureType,
+        cpcCode: created.cpcCode,
+        budgetUsd: Number(created.budgetUsd),
+        decision: created.decision,
+        goNoGoReason: created.goNoGoReason,
+        requirementsMatrix: created.requirementsMatrixJson,
+        evaluationParams: created.evaluationParamsJson,
+        riskAlerts: created.riskAlertsJson,
+        generatedQuestions: created.generatedQuestionsJson,
+        fieldLocks: created.fieldLocksJson ?? {},
+        createdAt: created.createdAt.toISOString(),
+        updatedAt: created.updatedAt.toISOString(),
+      },
+      summary: {
+        recommendedDecision: analysis.recommendedDecision,
+        recommendationSummary: analysis.recommendationSummary,
+        rupCpcVerified: analysis.rupCpcVerified,
+        retention04Usd: analysis.retention04Usd,
+        creditBalanceAfter,
+      },
+    });
+  } catch (error: unknown) {
+    console.error('Error en POST /api/supplier/bids/analyze:', error);
+    const message = error instanceof Error ? error.message : 'No se pudo analizar el Pliego/TDR.';
+    res.status(400).json({ error: message });
+  }
+});
+
+const updateBidSchema = z.object({
+  decision: z.enum(bidDecisionEnum.enumValues).optional(),
+  goNoGoReason: z.string().trim().max(1000).optional(),
+  toggleRequirementId: z.string().trim().max(80).optional(),
+  riskOverrideConfirmed: z.boolean().optional(),
+  overrideConfirmed: z.boolean().optional(),
+  overrideReason: z.string().trim().max(500).optional(),
+  overrideFields: z
+    .object({
+      soceCode: z.string().trim().min(3).max(80).optional(),
+      entityName: z.string().trim().min(3).max(180).optional(),
+      procedureType: z.enum(procedureTypeEnum.enumValues).optional(),
+      cpcCode: z
+        .string()
+        .trim()
+        .regex(/^\d{5,9}$/, 'El CPC debe tener entre 5 y 9 dígitos.')
+        .optional(),
+      budgetUsd: z.number().positive().max(1_000_000_000).optional(),
+    })
+    .optional(),
+});
+
+supplierRouter.patch('/bids/:bidId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const bidId = parsePositiveInt(req.params['bidId']);
+    if (!bidId) {
+      res.status(400).json({ error: 'Identificador de análisis inválido.' });
+      return;
+    }
+
+    const identity = req.user!;
+    const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+    const parsed = updateBidSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Datos inválidos para actualizar el análisis.',
+      });
+      return;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(bidAnalyses)
+      .where(eq(bidAnalyses.id, bidId))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: 'Análisis de oferta no encontrado.' });
+      return;
+    }
+
+    const access = await assertUserCanAccessOrg(dbUser.id, existing.supplierOrgId);
+    if (!access.allowed) {
+      res.status(403).json({ error: 'No tienes permiso para actualizar este análisis.' });
+      return;
+    }
+
+    const existingLocks: BidFieldLocksSnapshot = existing.fieldLocksJson ?? {};
+    const isFrozen =
+      existing.decision === 'SUBMITTED' ||
+      existing.decision === 'AWARDED' ||
+      Boolean(existingLocks.frozenAt);
+
+    // Nivel 3 (Blindaje Rojo): expediente congelado tras presentación o adjudicación
+    const tryingToRevertDecision =
+      parsed.data.decision !== undefined &&
+      parsed.data.decision !== existing.decision &&
+      !['SUBMITTED', 'AWARDED', 'NOT_AWARDED'].includes(parsed.data.decision);
+
+    if (
+      isFrozen &&
+      (parsed.data.overrideFields || parsed.data.toggleRequirementId || tryingToRevertDecision)
+    ) {
+      res.status(409).json({
+        error:
+          'Expediente congelado (Blindaje Rojo Nivel 3): esta oferta ya fue marcada como presentada o adjudicada. No se permiten cambios en parámetros del pliego ni en el checklist habilitante para preservar la integridad de auditoría.',
+        code: 'EXPEDIENTE_CONGELADO',
+      });
+      return;
+    }
+
+    const nextFieldLocks: BidFieldLocksSnapshot = {
+      ...existingLocks,
+      overrides: [...(existingLocks.overrides ?? [])],
+      riskOverrides: [...(existingLocks.riskOverrides ?? [])],
+    };
+
+    let nextMatrix = existing.requirementsMatrixJson as unknown as BidRequirementItem[];
+    let nextEvaluationParams = existing.evaluationParamsJson;
+    let nextRiskAlerts = existing.riskAlertsJson;
+    let nextQuestions = existing.generatedQuestionsJson;
+    let nextSoceCode = existing.soceCode;
+    let nextEntityName = existing.entityName;
+    let nextProcedureType = existing.procedureType;
+    let nextCpcCode = existing.cpcCode;
+    let nextBudgetUsd = Number(existing.budgetUsd);
+    let nextGoNoGoReason =
+      parsed.data.goNoGoReason !== undefined ? parsed.data.goNoGoReason : existing.goNoGoReason;
+
+    // Nivel 3 (Blindaje Rojo): bloqueo duro al marcar requisitos con CPC_MISMATCH o EXPIRED
+    if (parsed.data.toggleRequirementId) {
+      const target = nextMatrix.find((item) => item.id === parsed.data.toggleRequirementId);
+      if (target) {
+        const isHighRiskUnchecked =
+          !target.checked &&
+          (target.vaultStatus === 'CPC_MISMATCH' ||
+            target.vaultStatus === 'EXPIRED' ||
+            (target.code === 'HAB-01' && target.vaultStatus !== 'READY'));
+
+        if (isHighRiskUnchecked) {
+          const reason = (parsed.data.overrideReason ?? '').trim();
+          if (!parsed.data.riskOverrideConfirmed || reason.length < 15) {
+            res.status(409).json({
+              error:
+                'Blindaje Rojo Nivel 3: este requisito presenta riesgo descalificante (CPC no habilitado en RUP o respaldo vencido). Debes confirmar expresamente la excepción y registrar una justificación de al menos 15 caracteres.',
+              code: 'RISK_OVERRIDE_REQUIRED',
+              requirementId: target.id,
+              requirementCode: target.code,
+              vaultStatus: target.vaultStatus,
+            });
+            return;
+          }
+
+          const riskRecord: BidRiskOverrideRecord = {
+            requirementId: target.id,
+            requirementCode: target.code,
+            vaultStatus: target.vaultStatus,
+            reason,
+            level: 'LEVEL_3_HARD_LOCK',
+            actorUserId: dbUser.id,
+            actorName: dbUser.fullName,
+            overriddenAt: new Date().toISOString(),
+          };
+          nextFieldLocks.riskOverrides = [...(nextFieldLocks.riskOverrides ?? []), riskRecord];
+
+          await recordAuditEvent({
+            organizationId: existing.supplierOrgId,
+            actorUserId: dbUser.id,
+            actorAreaCode: 'PROVEEDOR_GERENCIA',
+            action: 'SUPPLIER_BID_RISK_OVERRIDE',
+            entityType: 'bid_analysis',
+            entityId: String(bidId),
+            details: {
+              soceCode: existing.soceCode,
+              requirementId: target.id,
+              requirementCode: target.code,
+              vaultStatus: target.vaultStatus,
+              reason,
+            },
+          });
+        }
+
+        nextMatrix = nextMatrix.map((item) =>
+          item.id === parsed.data.toggleRequirementId ? { ...item, checked: !item.checked } : item,
+        );
+      }
+    }
+
+    // Nivel 2 (Blindaje Dorado): modificación auditada de parámetros críticos del pliego
+    if (parsed.data.overrideFields) {
+      const f = parsed.data.overrideFields;
+      const changes: Array<{
+        field: BidFieldOverrideRecord['field'];
+        previousValue: string;
+        newValue: string;
+      }> = [];
+
+      if (f.soceCode && f.soceCode !== existing.soceCode) {
+        changes.push({ field: 'soceCode', previousValue: existing.soceCode, newValue: f.soceCode });
+        nextSoceCode = f.soceCode;
+      }
+      if (f.entityName && f.entityName !== existing.entityName) {
+        changes.push({
+          field: 'entityName',
+          previousValue: existing.entityName,
+          newValue: f.entityName,
+        });
+        nextEntityName = f.entityName;
+      }
+      if (f.procedureType && f.procedureType !== existing.procedureType) {
+        changes.push({
+          field: 'procedureType',
+          previousValue: existing.procedureType,
+          newValue: f.procedureType,
+        });
+        nextProcedureType = f.procedureType;
+      }
+      if (f.cpcCode && f.cpcCode !== existing.cpcCode) {
+        changes.push({ field: 'cpcCode', previousValue: existing.cpcCode, newValue: f.cpcCode });
+        nextCpcCode = f.cpcCode;
+      }
+      if (f.budgetUsd !== undefined && Math.abs(f.budgetUsd - Number(existing.budgetUsd)) > 0.009) {
+        changes.push({
+          field: 'budgetUsd',
+          previousValue: Number(existing.budgetUsd).toFixed(2),
+          newValue: f.budgetUsd.toFixed(2),
+        });
+        nextBudgetUsd = f.budgetUsd;
+      }
+
+      if (changes.length > 0) {
+        const reason = (parsed.data.overrideReason ?? '').trim();
+        if (!parsed.data.overrideConfirmed || reason.length < 10) {
+          res.status(409).json({
+            error:
+              'Blindaje Dorado Nivel 2: los parámetros críticos del pliego (SOCE, CPC, presupuesto, procedimiento o entidad) requieren confirmación explícita y un motivo auditado de al menos 10 caracteres.',
+            code: 'PLIEGO_OVERRIDE_REQUIRED',
+          });
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const newRecords: BidFieldOverrideRecord[] = changes.map((c) => ({
+          ...c,
+          reason,
+          level: 'LEVEL_2_PLIEGO',
+          actorUserId: dbUser.id,
+          actorName: dbUser.fullName,
+          overriddenAt: nowIso,
+        }));
+        nextFieldLocks.overrides = [...(nextFieldLocks.overrides ?? []), ...newRecords];
+
+        // Recalcular matriz habilitante, retención DE 461 y cruce CPC RUP tras el override
+        const vaultItems = await db
+          .select()
+          .from(supplierVaultItems)
+          .where(eq(supplierVaultItems.supplierOrgId, existing.supplierOrgId));
+
+        const prevCheckedByCode = new Map(nextMatrix.map((item) => [item.code, item.checked]));
+        const recalculated = analyzePliegoAndTdr({
+          soceCode: nextSoceCode,
+          entityName: nextEntityName,
+          processTitle: existing.processTitle,
+          procedureType: nextProcedureType,
+          cpcCode: nextCpcCode,
+          budgetUsd: nextBudgetUsd,
+          rawText: existing.processTitle,
+          vaultItems,
+        });
+
+        nextMatrix = recalculated.requirementsMatrix.map((reqItem) => ({
+          ...reqItem,
+          checked:
+            reqItem.vaultStatus === 'CPC_MISMATCH' || reqItem.vaultStatus === 'EXPIRED'
+              ? false
+              : (prevCheckedByCode.get(reqItem.code) ?? reqItem.checked),
+        }));
+        nextEvaluationParams =
+          recalculated.evaluationParams as unknown as Array<Record<string, unknown>>;
+        // Conservar alertas textuales previas del TDR y actualizar las de CPC / DE 461
+        const preservedTextAlerts = (existing.riskAlertsJson as Array<Record<string, unknown>>).filter(
+          (a) =>
+            typeof a['code'] === 'string' &&
+            !['RUP_CPC_MISMATCH', 'DE461_RETENTION_04'].includes(a['code']),
+        );
+        const freshStructuralAlerts = (
+          recalculated.riskAlerts as unknown as Array<Record<string, unknown>>
+        ).filter(
+          (a) =>
+            typeof a['code'] === 'string' &&
+            ['RUP_CPC_MISMATCH', 'DE461_RETENTION_04'].includes(a['code']),
+        );
+        nextRiskAlerts = [...freshStructuralAlerts, ...preservedTextAlerts];
+        nextQuestions = existing.generatedQuestionsJson;
+        if (parsed.data.goNoGoReason === undefined) {
+          nextGoNoGoReason = recalculated.recommendationSummary;
+        }
+
+        await recordAuditEvent({
+          organizationId: existing.supplierOrgId,
+          actorUserId: dbUser.id,
+          actorAreaCode: 'PROVEEDOR_OFERTAS',
+          action: 'SUPPLIER_BID_CRITICAL_FIELD_OVERRIDE',
+          entityType: 'bid_analysis',
+          entityId: String(bidId),
+          details: {
+            soceCode: nextSoceCode,
+            reason,
+            changes,
+            rupCpcVerifiedAfter: recalculated.rupCpcVerified,
+          },
+        });
+      }
+    }
+
+    const nextDecision = parsed.data.decision ?? existing.decision;
+    if ((nextDecision === 'SUBMITTED' || nextDecision === 'AWARDED') && !nextFieldLocks.frozenAt) {
+      nextFieldLocks.frozenAt = new Date().toISOString();
+      nextFieldLocks.frozenByDecision = nextDecision;
+      nextFieldLocks.frozenByUserId = dbUser.id;
+    }
+
+    const [updated] = await db
+      .update(bidAnalyses)
+      .set({
+        soceCode: nextSoceCode,
+        entityName: nextEntityName,
+        procedureType: nextProcedureType,
+        cpcCode: nextCpcCode,
+        budgetUsd: nextBudgetUsd.toFixed(2),
+        decision: nextDecision,
+        goNoGoReason: nextGoNoGoReason,
+        requirementsMatrixJson: nextMatrix as unknown as Array<Record<string, unknown>>,
+        evaluationParamsJson: nextEvaluationParams,
+        riskAlertsJson: nextRiskAlerts,
+        generatedQuestionsJson: nextQuestions,
+        fieldLocksJson: nextFieldLocks,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(bidAnalyses.id, bidId), eq(bidAnalyses.supplierOrgId, existing.supplierOrgId)))
+      .returning();
+
+    if (parsed.data.decision && parsed.data.decision !== existing.decision) {
+      await recordAuditEvent({
+        organizationId: existing.supplierOrgId,
+        actorUserId: dbUser.id,
+        actorAreaCode: 'PROVEEDOR_GERENCIA',
+        action: 'SUPPLIER_BID_DECISION_UPDATED',
+        entityType: 'bid_analysis',
+        entityId: String(bidId),
+        details: {
+          soceCode: updated.soceCode,
+          previousDecision: existing.decision,
+          newDecision: updated.decision,
+          frozen: Boolean(nextFieldLocks.frozenAt),
+          reason: updated.goNoGoReason,
+        },
+      });
+    }
+
+    res.json({
+      bid: {
+        id: updated.id,
+        supplierOrgId: updated.supplierOrgId,
+        soceCode: updated.soceCode,
+        entityName: updated.entityName,
+        processTitle: updated.processTitle,
+        procedureType: updated.procedureType,
+        cpcCode: updated.cpcCode,
+        budgetUsd: Number(updated.budgetUsd),
+        decision: updated.decision,
+        goNoGoReason: updated.goNoGoReason,
+        requirementsMatrix: updated.requirementsMatrixJson,
+        evaluationParams: updated.evaluationParamsJson,
+        riskAlerts: updated.riskAlertsJson,
+        generatedQuestions: updated.generatedQuestionsJson,
+        fieldLocks: updated.fieldLocksJson ?? {},
+        createdAt: updated.createdAt.toISOString(),
+        updatedAt: updated.updatedAt.toISOString(),
+      },
+    });
+  } catch (error: unknown) {
+    console.error('Error en PATCH /api/supplier/bids/:bidId:', error);
+    res.status(500).json({ error: 'No se pudo actualizar el análisis de oferta.' });
+  }
+});
+supplierRouter.post(
+  '/bids/:bidId/export-questions-docx',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const bidId = parsePositiveInt(req.params['bidId']);
+      if (!bidId) {
+        res.status(400).json({ error: 'Identificador inválido.' });
+        return;
+      }
+
+      const identity = req.user!;
+      const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+      const [bid] = await db
+        .select()
+        .from(bidAnalyses)
+        .where(eq(bidAnalyses.id, bidId))
+        .limit(1);
+
+      if (!bid) {
+        res.status(404).json({ error: 'Análisis de pliego no encontrado.' });
+        return;
+      }
+
+      const access = await assertUserCanAccessOrg(dbUser.id, bid.supplierOrgId);
+      if (!access.allowed) {
+        res.status(403).json({ error: 'No tienes permiso para exportar este documento.' });
+        return;
+      }
+
+      const [supplierOrg] = await db
+        .select({ name: organizations.name, ruc: organizations.ruc })
+        .from(organizations)
+        .where(eq(organizations.id, bid.supplierOrgId))
+        .limit(1);
+
+      const questions = bid.generatedQuestionsJson as Array<{
+        topic?: string;
+        questionText?: string;
+        legalBasis?: string;
+      }>;
+
+      const lines = [
+        `ENTIDAD CONTRATANTE: ${bid.entityName}`,
+        `PROCESO SOCE: ${bid.soceCode}`,
+        `OBJETO: ${bid.processTitle}`,
+        `CPC NIVEL 9: ${bid.cpcCode} · PRESUPUESTO REFERENCIAL: USD ${Number(bid.budgetUsd).toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+        `OFERENTE: ${supplierOrg?.name ?? 'Proveedor'} (RUC: ${supplierOrg?.ruc ?? 'N/A'})`,
+        `FECHA: ${new Date().toISOString().slice(0, 10)}`,
+        '',
+        'PREGUNTAS Y SOLICITUDES DE ACLARACIÓN PARA ETAPA SOCE',
+        '',
+        ...questions.flatMap((q, idx) => [
+          `PREGUNTA ${idx + 1}: ${q.topic || 'Aclaración técnica/normativa'}`,
+          `${q.questionText || ''}`,
+          `Base normativa referencial: ${q.legalBasis || 'LOSNCP / RGLOSNCP (DE 193)'}`,
+          '',
+        ]),
+      ];
+
+      const docxBuffer = await buildCleanDocxBuffer({
+        title: `Pliego de Preguntas y Aclaraciones — ${bid.soceCode}`,
+        isoCode: 'CONTRATA360-PREGUNTAS-SOCE',
+        bodyText: lines.join('\n'),
+        values: { normative_version: 'LOSNCP 2025 / DE 193 / DE 461' },
+      });
+
+      const fileName = sanitizeFilename(`Preguntas_SOCE_${bid.soceCode}.docx`);
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      );
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(docxBuffer);
+    } catch (error: unknown) {
+      console.error('Error en POST /api/supplier/bids/:bidId/export-questions-docx:', error);
+      res.status(500).json({ error: 'No se pudo generar el pliego de preguntas en Word.' });
+    }
+  },
+);
+
+// ============================================================================
+// 3. GUÍA "CERO ABANDONO" SRI / RUP / FIRMAEC / SOCE (BLOQUE 17)
+// ============================================================================
+
+const ENABLEMENT_STEP_ENUM = [
+  'STEP_01_RUC_SRI',
+  'STEP_02_CUMPLIMIENTO_SRI_IESS',
+  'STEP_03_FIRMA_ELECTRONICA',
+  'STEP_04_REGISTRO_RUP_SERCOP',
+  'STEP_05_PERFIL_INTEGRIDAD',
+  'STEP_06_BOVEDA_HABILITANTE',
+  'STEP_07_PRIMERA_OFERTA_FIRMAEC',
+] as const;
+
+supplierRouter.get('/enablement-guide', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const identity = req.user!;
+    const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+    const orgId = parsePositiveInt(req.query['orgId']);
+    if (!orgId) {
+      res.status(400).json({ error: 'Selecciona una empresa proveedora activa.' });
+      return;
+    }
+
+    const access = await assertUserCanAccessOrg(dbUser.id, orgId);
+    if (!access.allowed) {
+      res.status(403).json({ error: 'No tienes permiso para acceder a esta organización.' });
+      return;
+    }
+
+    const guide = await getSupplierEnablementGuide(orgId);
+    res.json({ guide });
+  } catch (error: unknown) {
+    console.error('Error en GET /api/supplier/enablement-guide:', error);
+    res.status(500).json({ error: 'No se pudo cargar la guía de habilitación SRI/RUP.' });
+  }
+});
+
+const updateEnablementStepSchema = z.object({
+  organizationId: z.number().int().positive(),
+  stepCode: z.enum(ENABLEMENT_STEP_ENUM),
+  completed: z.boolean().optional(),
+  notes: z.string().max(600).optional(),
+  targetFirstBidDate: z.string().nullable().optional(),
+});
+
+supplierRouter.put('/enablement-guide/step', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const identity = req.user!;
+    const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+    const parsed = updateEnablementStepSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Datos inválidos para actualizar el paso.',
+      });
+      return;
+    }
+
+    const input = parsed.data;
+    const access = await assertUserCanAccessOrg(dbUser.id, input.organizationId);
+    if (!access.allowed) {
+      res.status(403).json({ error: 'No tienes permiso para modificar esta guía.' });
+      return;
+    }
+
+    const guide = await updateSupplierEnablementStep({
+      organizationId: input.organizationId,
+      userId: dbUser.id,
+      stepCode: input.stepCode as EnablementStepCode,
+      completed: input.completed,
+      notes: input.notes,
+      targetFirstBidDate: input.targetFirstBidDate,
+    });
+
+    res.json({ guide });
+  } catch (error: unknown) {
+    console.error('Error en PUT /api/supplier/enablement-guide/step:', error);
+    res.status(500).json({ error: 'No se pudo actualizar el progreso de habilitación.' });
+  }
+});
+
+// ============================================================================
+// 4. COPILOTO PLIEGO PDF-A-OFERTA (GEMINI) + VERIFICADOR FIRMAEC (BLOQUE 17)
+// ============================================================================
+
+function serializeOfferPackage(row: typeof supplierOfferPackages.$inferSelect) {
+  return {
+    id: row.id,
+    supplierOrgId: row.supplierOrgId,
+    bidAnalysisId: row.bidAnalysisId,
+    soceCode: row.soceCode,
+    entityName: row.entityName,
+    processTitle: row.processTitle,
+    procedureType: row.procedureType,
+    cpcCode: row.cpcCode,
+    budgetUsd: Number(row.budgetUsd),
+    sourceFileName: row.sourceFileName,
+    sourceSha256Hash: row.sourceSha256Hash,
+    extractionModel: row.extractionModel,
+    extractedSpec: row.extractedSpecJson,
+    annexDrafts: row.annexDraftsJson,
+    firmaEcVerification: row.firmaEcVerificationJson ?? null,
+    status: row.status as 'DRAFT' | 'ANNEXES_READY' | 'FIRMAEC_VERIFIED',
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+supplierRouter.get('/offer-copilot/packages', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const identity = req.user!;
+    const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+    const orgId = parsePositiveInt(req.query['orgId']);
+    if (!orgId) {
+      res.status(400).json({ error: 'Selecciona una organización activa.' });
+      return;
+    }
+
+    const access = await assertUserCanAccessOrg(dbUser.id, orgId);
+    if (!access.allowed) {
+      res.status(403).json({ error: 'No tienes permiso para ver los paquetes de oferta.' });
+      return;
+    }
+
+    const rows = await db
+      .select()
+      .from(supplierOfferPackages)
+      .where(eq(supplierOfferPackages.supplierOrgId, orgId))
+      .orderBy(desc(supplierOfferPackages.updatedAt));
+
+    res.json({
+      geminiConfigured: isGeminiConfigured(),
+      packages: rows.map(serializeOfferPackage),
+    });
+  } catch (error: unknown) {
+    console.error('Error en GET /api/supplier/offer-copilot/packages:', error);
+    res.status(500).json({ error: 'No se pudieron cargar los paquetes del copiloto de ofertas.' });
+  }
+});
+
+const extractPliegoCopilotSchema = z.object({
+  organizationId: z.number().int().positive(),
+  bidAnalysisId: z.number().int().positive().nullable().optional(),
+  fileName: z.string().trim().max(180).optional(),
+  pdfBase64: z.string().max(11_500_000).optional(),
+  pastedText: z.string().max(120_000).optional(),
+});
+
+supplierRouter.post('/offer-copilot/extract-pliego', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const identity = req.user!;
+    const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+    const parsed = extractPliegoCopilotSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error:
+          parsed.error.issues[0]?.message ||
+          'Carga un Pliego en PDF (máx. 8 MB) o pega el texto del pliego.',
+      });
+      return;
+    }
+
+    const input = parsed.data;
+    if (!input.pdfBase64 && (!input.pastedText || input.pastedText.trim().length < 30)) {
+      res.status(400).json({
+        error: 'Adjunta un archivo PDF del pliego SOCE o pega el texto completo del TDR/Pliego.',
+      });
+      return;
+    }
+
+    const access = await assertUserCanAccessOrg(dbUser.id, input.organizationId);
+    if (!access.allowed) {
+      res.status(403).json({ error: 'No tienes permiso para usar el copiloto en esta empresa.' });
+      return;
+    }
+
+    const [[org], vaultItems] = await Promise.all([
+      db
+        .select()
+        .from(organizations)
+        .where(eq(organizations.id, input.organizationId))
+        .limit(1),
+      db
+        .select()
+        .from(supplierVaultItems)
+        .where(eq(supplierVaultItems.supplierOrgId, input.organizationId)),
+    ]);
+
+    if (!org) {
+      res.status(404).json({ error: 'Organización proveedora no encontrada.' });
+      return;
+    }
+
+    const rupEnabledCpcs = extractRupEnabledCpcs(vaultItems);
+    const validVaultCategories = Array.from(
+      new Set(
+        vaultItems
+          .filter((i) => computeVaultItemEffectiveStatus(i.status, i.expiresAt) === 'VALID')
+          .map((i) => i.category),
+      ),
+    );
+
+    const extraction = await extractPliegoAndGenerateOfferDrafts({
+      pdfBase64: input.pdfBase64,
+      pastedText: input.pastedText,
+      fileName: input.fileName,
+      supplierOrg: {
+        name: org.name,
+        ruc: org.ruc,
+        sriStatus: org.sriStatus,
+        sriMainActivity: org.sriMainActivity,
+        sriLegalRepName: org.sriLegalRepName,
+        sriAddress: org.sriMainAddress,
+      },
+      rupEnabledCpcs,
+      validVaultCategories,
+    });
+
+    const spec = extraction.extractedSpec;
+    const now = new Date();
+    const [created] = await db
+      .insert(supplierOfferPackages)
+      .values({
+        supplierOrgId: input.organizationId,
+        bidAnalysisId: input.bidAnalysisId ?? null,
+        soceCode: spec.soceCode || `PLIEGO-${now.getTime().toString().slice(-6)}`,
+        entityName: spec.entityName || 'Entidad Contratante por confirmar',
+        processTitle: spec.processTitle || input.fileName || 'Pliego analizado con Copiloto IA',
+        procedureType: spec.procedureType || 'SUBASTA_INVERSA',
+        cpcCode: spec.cpcCode || '',
+        budgetUsd: (spec.budgetUsd ?? 0).toFixed(2),
+        sourceFileName: input.fileName || null,
+        sourceSha256Hash: extraction.sourceSha256Hash,
+        extractionModel: extraction.extractionModel,
+        extractedSpecJson: spec,
+        annexDraftsJson: extraction.annexDrafts,
+        firmaEcVerificationJson: null,
+        status: extraction.annexDrafts.length > 0 ? 'ANNEXES_READY' : 'DRAFT',
+        createdByUserId: dbUser.id,
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning();
+
+    await recordAuditEvent({
+      organizationId: input.organizationId,
+      actorUserId: dbUser.id,
+      actorAreaCode: 'PROVEEDOR_OFERTAS',
+      action: 'SUPPLIER_OFFER_COPILOT_EXTRACTED',
+      entityType: 'supplier_offer_package',
+      entityId: String(created.id),
+      details: {
+        soceCode: created.soceCode,
+        cpcCode: created.cpcCode,
+        annexDraftsCount: extraction.annexDrafts.length,
+        alertsCount: spec.criticalAlerts.length,
+        sourceSha256Hash: extraction.sourceSha256Hash,
+      },
+    });
+
+    res.status(201).json({ package: serializeOfferPackage(created) });
+  } catch (error: unknown) {
+    console.error('Error en POST /api/supplier/offer-copilot/extract-pliego:', error);
+    if (error instanceof GeminiConfigurationError) {
+      res.status(503).json({ error: error.message });
+      return;
+    }
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'No se pudo completar la extracción estructurada del pliego.';
+    const statusCode = /API_KEY|PERMISSION_DENIED|403|429|RESOURCE_EXHAUSTED/i.test(message)
+      ? 502
+      : 400;
+    res.status(statusCode).json({ error: message });
+  }
+});
+
+const updateOfferPackageSchema = z.object({
+  annexDrafts: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(80),
+        code: z.string().trim().min(1).max(40),
+        title: z.string().trim().min(2).max(200),
+        mandatory: z.boolean(),
+        requiresFirmaEc: z.boolean(),
+        sourceReference: z.string().trim().max(200),
+        content: z.string().max(40_000),
+      }),
+    )
+    .min(1)
+    .max(20),
+});
+
+supplierRouter.patch(
+  '/offer-copilot/packages/:packageId',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const packageId = parsePositiveInt(req.params['packageId']);
+      if (!packageId) {
+        res.status(400).json({ error: 'Identificador de paquete de oferta inválido.' });
+        return;
+      }
+
+      const identity = req.user!;
+      const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+      const parsed = updateOfferPackageSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: parsed.error.issues[0]?.message || 'Borradores de anexos inválidos.',
+        });
+        return;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(supplierOfferPackages)
+        .where(eq(supplierOfferPackages.id, packageId))
+        .limit(1);
+
+      if (!existing) {
+        res.status(404).json({ error: 'Paquete de oferta no encontrado.' });
+        return;
+      }
+
+      const access = await assertUserCanAccessOrg(dbUser.id, existing.supplierOrgId);
+      if (!access.allowed) {
+        res.status(403).json({ error: 'No tienes permiso para editar este paquete de oferta.' });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const nextDrafts: OfferAnnexDraftItem[] = parsed.data.annexDrafts.map((d) => ({
+        ...d,
+        updatedAt: nowIso,
+      }));
+
+      const [updated] = await db
+        .update(supplierOfferPackages)
+        .set({
+          annexDraftsJson: nextDrafts,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(supplierOfferPackages.id, existing.id),
+            eq(supplierOfferPackages.supplierOrgId, existing.supplierOrgId),
+          ),
+        )
+        .returning();
+
+      await recordAuditEvent({
+        organizationId: existing.supplierOrgId,
+        actorUserId: dbUser.id,
+        actorAreaCode: 'PROVEEDOR_OFERTAS',
+        action: 'SUPPLIER_OFFER_ANNEXES_UPDATED',
+        entityType: 'supplier_offer_package',
+        entityId: String(existing.id),
+        details: { annexCount: nextDrafts.length },
+      });
+
+      res.json({ package: serializeOfferPackage(updated) });
+    } catch (error: unknown) {
+      console.error('Error en PATCH /api/supplier/offer-copilot/packages/:packageId:', error);
+      res.status(500).json({ error: 'No se pudieron guardar los borradores de anexos.' });
+    }
+  },
+);
+
+supplierRouter.post(
+  '/offer-copilot/packages/:packageId/export-zip',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const packageId = parsePositiveInt(req.params['packageId']);
+      if (!packageId) {
+        res.status(400).json({ error: 'Identificador de paquete inválido.' });
+        return;
+      }
+
+      const identity = req.user!;
+      const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+      const [existing] = await db
+        .select()
+        .from(supplierOfferPackages)
+        .where(eq(supplierOfferPackages.id, packageId))
+        .limit(1);
+
+      if (!existing) {
+        res.status(404).json({ error: 'Paquete de oferta no encontrado.' });
+        return;
+      }
+
+      const access = await assertUserCanAccessOrg(dbUser.id, existing.supplierOrgId);
+      if (!access.allowed) {
+        res.status(403).json({ error: 'No tienes permiso para exportar este paquete.' });
+        return;
+      }
+
+      const [org] = await db
+        .select({ name: organizations.name, ruc: organizations.ruc })
+        .from(organizations)
+        .where(eq(organizations.id, existing.supplierOrgId))
+        .limit(1);
+
+      const zipBuffer = await buildOfferAnnexesZipBuffer({
+        offerPackage: existing,
+        supplierOrg: {
+          name: org?.name ?? 'Oferente',
+          ruc: org?.ruc ?? 'N/A',
+        },
+      });
+
+      const downloadName = sanitizeFilename(`Borradores_Anexos_${existing.soceCode}.zip`);
+
+      await recordAuditEvent({
+        organizationId: existing.supplierOrgId,
+        actorUserId: dbUser.id,
+        actorAreaCode: 'PROVEEDOR_OFERTAS',
+        action: 'SUPPLIER_OFFER_ANNEXES_EXPORTED_ZIP',
+        entityType: 'supplier_offer_package',
+        entityId: String(existing.id),
+        details: { fileName: downloadName, byteLength: zipBuffer.byteLength },
+      });
+
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('Content-Length', String(zipBuffer.byteLength));
+      res.send(zipBuffer);
+    } catch (error: unknown) {
+      console.error('Error en POST /api/supplier/offer-copilot/packages/:packageId/export-zip:', error);
+      res.status(500).json({ error: 'No se pudo generar el archivo .zip de anexos.' });
+    }
+  },
+);
+
+const verifyFirmaEcSchema = z.object({
+  organizationId: z.number().int().positive(),
+  packageId: z.number().int().positive().nullable().optional(),
+  fileName: z.string().trim().min(3).max(200),
+  fileBase64: z.string().min(20).max(21_000_000),
+});
+
+supplierRouter.post('/offer-copilot/verify-firmaec', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const identity = req.user!;
+    const dbUser = await getOrCreateUser(identity.uid, identity.email, identity.name);
+
+    const parsed = verifyFirmaEcSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error:
+          parsed.error.issues[0]?.message ||
+          `Carga un archivo .pdf o .zip firmado (máx. ${Math.round(MAX_FIRMAEC_UPLOAD_BYTES / (1024 * 1024))} MB).`,
+      });
+      return;
+    }
+
+    const input = parsed.data;
+    const access = await assertUserCanAccessOrg(dbUser.id, input.organizationId);
+    if (!access.allowed) {
+      res.status(403).json({ error: 'No tienes permiso para verificar firmas en esta empresa.' });
+      return;
+    }
+
+    const report = await verifyFirmaEcUpload({
+      fileName: input.fileName,
+      fileBase64: input.fileBase64,
+    });
+
+    let updatedPackage: ReturnType<typeof serializeOfferPackage> | null = null;
+    if (input.packageId) {
+      const [existingPkg] = await db
+        .select()
+        .from(supplierOfferPackages)
+        .where(
+          and(
+            eq(supplierOfferPackages.id, input.packageId),
+            eq(supplierOfferPackages.supplierOrgId, input.organizationId),
+          ),
+        )
+        .limit(1);
+
+      if (existingPkg) {
+        const nextStatus =
+          report.verdict === 'READY_FOR_SOCE' || report.verdict === 'WARNINGS'
+            ? 'FIRMAEC_VERIFIED'
+            : existingPkg.status;
+
+        const [saved] = await db
+          .update(supplierOfferPackages)
+          .set({
+            firmaEcVerificationJson: report,
+            status: nextStatus,
+            updatedAt: new Date(),
+          })
+          .where(eq(supplierOfferPackages.id, existingPkg.id))
+          .returning();
+        updatedPackage = serializeOfferPackage(saved);
+      }
+    }
+
+    await recordAuditEvent({
+      organizationId: input.organizationId,
+      actorUserId: dbUser.id,
+      actorAreaCode: 'PROVEEDOR_OFERTAS',
+      action: 'SUPPLIER_FIRMAEC_PACKAGE_VERIFIED',
+      entityType: input.packageId ? 'supplier_offer_package' : 'firmaec_upload',
+      entityId: String(input.packageId ?? input.organizationId),
+      details: {
+        fileName: report.packageFileName,
+        packageType: report.packageType,
+        verdict: report.verdict,
+        signedPdfCount: report.signedPdfCount,
+        unsignedPdfCount: report.unsignedPdfCount,
+        packageSha256: report.packageSha256,
+      },
+    });
+
+    res.json({
+      report,
+      package: updatedPackage,
+    });
+  } catch (error: unknown) {
+    console.error('Error en POST /api/supplier/offer-copilot/verify-firmaec:', error);
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'No se pudo verificar la firma electrónica del archivo.';
+    res.status(400).json({ error: message });
   }
 });

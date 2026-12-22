@@ -42,7 +42,7 @@ async function startServer() {
   app.use(corsMiddleware);
   app.use(
     express.json({
-      limit: '10mb',
+      limit: '24mb',
       verify: (req, _res, buf) => {
         (req as express.Request & { rawBody?: string }).rawBody = buf.toString('utf8');
       },

@@ -341,41 +341,40 @@ export const precontractualRecommendationEnum = pgEnum('precontractual_recommend
 ]);
 
 // Bloque 13: Cierre Productivo — Modificaciones (Arts. 85-89), Terminación (Arts. 92-95) y Expediente Foliado CGE
-export const contractModificationTypeEnum = pgEnum("contract_modification_type", [
-  "CONTRATO_COMPLEMENTARIO",
-  "DIFERENCIA_CANTIDADES",
-  "ORDEN_TRABAJO_COSTO_MAS_PORCENTAJE",
-  "PRORROGA_PLAZO",
-  "SUSPENSION_PLAZO",
+export const contractModificationTypeEnum = pgEnum('contract_modification_type', [
+  'CONTRATO_COMPLEMENTARIO',
+  'DIFERENCIA_CANTIDADES',
+  'ORDEN_TRABAJO_COSTO_MAS_PORCENTAJE',
+  'PRORROGA_PLAZO',
+  'SUSPENSION_PLAZO',
 ]);
 
-export const contractModificationStatusEnum = pgEnum("contract_modification_status", [
-  "DRAFT",
-  "APPROVED",
-  "REJECTED_OVER_CAP",
-  "EXECUTED",
+export const contractModificationStatusEnum = pgEnum('contract_modification_status', [
+  'DRAFT',
+  'APPROVED',
+  'REJECTED_OVER_CAP',
+  'EXECUTED',
 ]);
 
-export const contractTerminationTypeEnum = pgEnum("contract_termination_type", [
-  "CUMPLIMIENTO_OBLIGACIONES",
-  "MUTUO_ACUERDO",
-  "SENTENCIA_LAUDO",
-  "UNILATERAL_ENTIDAD",
+export const contractTerminationTypeEnum = pgEnum('contract_termination_type', [
+  'CUMPLIMIENTO_OBLIGACIONES',
+  'MUTUO_ACUERDO',
+  'SENTENCIA_LAUDO',
+  'UNILATERAL_ENTIDAD',
 ]);
 
-export const contractTerminationStatusEnum = pgEnum("contract_termination_status", [
-  "NOTICE_10_DAYS_ISSUED",
-  "IN_LIQUIDATION",
-  "RESOLVED",
-  "ARCHIVED",
+export const contractTerminationStatusEnum = pgEnum('contract_termination_status', [
+  'NOTICE_10_DAYS_ISSUED',
+  'IN_LIQUIDATION',
+  'RESOLVED',
+  'ARCHIVED',
 ]);
 
-export const dossierIntegrityStatusEnum = pgEnum("dossier_integrity_status", [
-  "VERIFIED_INTACT",
-  "WARNING_INCOMPLETE",
-  "TAMPER_DETECTED",
+export const dossierIntegrityStatusEnum = pgEnum('dossier_integrity_status', [
+  'VERIFIED_INTACT',
+  'WARNING_INCOMPLETE',
+  'TAMPER_DETECTED',
 ]);
-
 
 // ============================================================================
 // 1. IDENTIDAD, SESIONES REVOCABLES Y MULTI-TENANCY CONFIGURABLE POR ENTIDAD
@@ -641,7 +640,6 @@ export const organizationMemberships = pgTable(
     index('idx_membership_user').on(table.userId),
   ],
 );
-
 export const consultantClientRucs = pgTable(
   'consultant_client_rucs',
   {
@@ -1041,18 +1039,118 @@ export const supplierVaultItems = pgTable(
     supplierOrgId: integer('supplier_org_id')
       .references(() => organizations.id, { onDelete: 'cascade' })
       .notNull(),
-    category: text('category').notNull(), // RUP | RUC | SRI | IESS | PERFIL_INTEGRIDAD | EXPERIENCIA | NOMBRAMIENTO | TECNICO
+    folderCode: text('folder_code').notNull().default('01_LEGAL_CORPORATIVO'),
+    reusabilityScope: text('reusability_scope').notNull().default('REUSABLE_PERMANENT'),
+    category: text('category').notNull(), // RUP | RUC | SRI | IESS | PERFIL_INTEGRIDAD | EXPERIENCIA | NOMBRAMIENTO | FINANCIERO | TECNICO
     title: text('title').notNull(),
     fileName: text('file_name'),
+    mimeType: text('mime_type'),
+    fileSizeBytes: integer('file_size_bytes'),
     storageKey: text('storage_key'),
     sha256Hash: text('sha256_hash'),
+    currentVersion: integer('current_version').notNull().default(1),
+    validityDays: integer('validity_days'),
     issuedAt: timestamp('issued_at'),
     expiresAt: timestamp('expires_at'),
     status: onboardingDocStatusEnum('status').notNull().default('VALID'),
     metadataJson: jsonb('metadata_json').$type<Record<string, unknown>>().notNull().default({}),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [index('idx_vault_supplier_cat').on(table.supplierOrgId, table.category)],
+  (table) => [
+    index('idx_vault_supplier_cat').on(table.supplierOrgId, table.category),
+    index('idx_vault_supplier_folder').on(table.supplierOrgId, table.folderCode),
+    index('idx_vault_supplier_expires').on(table.supplierOrgId, table.expiresAt),
+  ],
+);
+
+export const supplierVaultItemVersions = pgTable(
+  'supplier_vault_item_versions',
+  {
+    id: serial('id').primaryKey(),
+    vaultItemId: integer('vault_item_id')
+      .references(() => supplierVaultItems.id, { onDelete: 'cascade' })
+      .notNull(),
+    supplierOrgId: integer('supplier_org_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    versionNumber: integer('version_number').notNull(),
+    title: text('title').notNull(),
+    fileName: text('file_name'),
+    mimeType: text('mime_type'),
+    fileSizeBytes: integer('file_size_bytes'),
+    storageKey: text('storage_key'),
+    sha256Hash: text('sha256_hash'),
+    issuedAt: timestamp('issued_at'),
+    expiresAt: timestamp('expires_at'),
+    replacedReason: text('replaced_reason').notNull().default('Actualización de respaldo documental'),
+    archivedByUserId: integer('archived_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    archivedAt: timestamp('archived_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_vault_item_version').on(table.vaultItemId, table.versionNumber),
+    index('idx_vault_versions_org').on(table.supplierOrgId, table.archivedAt),
+  ],
+);
+
+export const supplierNotificationPreferences = pgTable(
+  'supplier_notification_preferences',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    emailEnabled: boolean('email_enabled').notNull().default(false),
+    emailAddress: text('email_address'),
+    whatsappEnabled: boolean('whatsapp_enabled').notNull().default(false),
+    whatsappPhoneE164: text('whatsapp_phone_e164'),
+    alertDaysBeforeJson: jsonb('alert_days_before_json')
+      .$type<number[]>()
+      .notNull()
+      .default([30, 15, 7, 1]),
+    includeExpiredDigest: boolean('include_expired_digest').notNull().default(true),
+    lopdpOptIn: boolean('lopdp_opt_in').notNull().default(false),
+    lopdpConsentVersion: text('lopdp_consent_version').notNull().default('LOPDP-EC-2026-V1'),
+    lopdpConsentedAt: timestamp('lopdp_consented_at'),
+    lopdpRevokedAt: timestamp('lopdp_revoked_at'),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_supplier_notif_pref_org_user').on(table.organizationId, table.userId),
+  ],
+);
+
+export const expirationAlertDispatches = pgTable(
+  'expiration_alert_dispatches',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    vaultItemId: integer('vault_item_id')
+      .references(() => supplierVaultItems.id, { onDelete: 'cascade' })
+      .notNull(),
+    channel: text('channel').notNull(), // EMAIL | WHATSAPP
+    recipientMasked: text('recipient_masked').notNull(),
+    thresholdDays: integer('threshold_days').notNull(),
+    daysRemaining: integer('days_remaining').notNull(),
+    status: text('status').notNull(), // DISPATCHED | QUEUED_NO_PROVIDER | SKIPPED_NO_OPT_IN | FAILED
+    providerName: text('provider_name').notNull().default('NONE'),
+    messagePreview: text('message_preview').notNull(),
+    errorMessage: text('error_message'),
+    dispatchedAt: timestamp('dispatched_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_exp_alert_org_time').on(table.organizationId, table.dispatchedAt),
+    index('idx_exp_alert_item_channel').on(table.vaultItemId, table.channel, table.thresholdDays),
+  ],
 );
 
 export const bidAnalyses = pgTable(
@@ -1180,7 +1278,6 @@ export const roleContextReadMatrix = pgTable(
     index('idx_context_matrix_org').on(table.organizationId),
   ],
 );
-
 export const processRoleSubmissions = pgTable(
   'process_role_submissions',
   {
@@ -1821,7 +1918,6 @@ export const pacReforms = pgTable(
   },
   (table) => [index('idx_pac_reforms_item').on(table.pacItemId, table.createdAt)],
 );
-
 export const marketStudies = pgTable(
   'market_studies',
   {
@@ -2089,94 +2185,94 @@ export const precontractualQualificationActs = pgTable(
 // ============================================================================
 
 export const contractModifications = pgTable(
-  "contract_modifications",
+  'contract_modifications',
   {
-    id: serial("id").primaryKey(),
-    processId: integer("process_id")
-      .references(() => processes.id, { onDelete: "cascade" })
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
       .notNull(),
-    organizationId: integer("organization_id").references(() => organizations.id, {
-      onDelete: "set null",
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
     }),
-    modificationNumber: text("modification_number").notNull(),
-    modificationType: contractModificationTypeEnum("modification_type").notNull(),
-    legalCitation: text("legal_citation").notNull(),
-    originalBudgetUsd: numeric("original_budget_usd", { precision: 14, scale: 2 }).notNull(),
-    deltaAmountUsd: numeric("delta_amount_usd", { precision: 14, scale: 2 })
+    modificationNumber: text('modification_number').notNull(),
+    modificationType: contractModificationTypeEnum('modification_type').notNull(),
+    legalCitation: text('legal_citation').notNull(),
+    originalBudgetUsd: numeric('original_budget_usd', { precision: 14, scale: 2 }).notNull(),
+    deltaAmountUsd: numeric('delta_amount_usd', { precision: 14, scale: 2 })
       .notNull()
-      .default("0.00"),
-    cumulativePct: numeric("cumulative_pct", { precision: 6, scale: 2 }).notNull().default("0.00"),
-    legalCapPct: numeric("legal_cap_pct", { precision: 6, scale: 2 }).notNull().default("8.00"),
-    exceedsLegalCap: boolean("exceeds_legal_cap").notNull().default(false),
-    deltaDays: integer("delta_days").notNull().default(0),
-    justification: text("justification").notNull(),
-    budgetCertNumber: text("budget_cert_number"),
-    guaranteeReinforcementRequired: boolean("guarantee_reinforcement_required")
+      .default('0.00'),
+    cumulativePct: numeric('cumulative_pct', { precision: 6, scale: 2 }).notNull().default('0.00'),
+    legalCapPct: numeric('legal_cap_pct', { precision: 6, scale: 2 }).notNull().default('8.00'),
+    exceedsLegalCap: boolean('exceeds_legal_cap').notNull().default(false),
+    deltaDays: integer('delta_days').notNull().default(0),
+    justification: text('justification').notNull(),
+    budgetCertNumber: text('budget_cert_number'),
+    guaranteeReinforcementRequired: boolean('guarantee_reinforcement_required')
       .notNull()
       .default(false),
-    status: contractModificationStatusEnum("status").notNull().default("DRAFT"),
-    sha256Hash: text("sha256_hash").notNull(),
-    createdByUserId: integer("created_by_user_id")
+    status: contractModificationStatusEnum('status').notNull().default('DRAFT'),
+    sha256Hash: text('sha256_hash').notNull(),
+    createdByUserId: integer('created_by_user_id')
       .references(() => users.id)
       .notNull(),
-    approvedByUserId: integer("approved_by_user_id").references(() => users.id, {
-      onDelete: "set null",
+    approvedByUserId: integer('approved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
     }),
-    approvedAt: timestamp("approved_at"),
-    createdAt: timestamp("created_at").defaultNow().notNull(),
-    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+    approvedAt: timestamp('approved_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [
-    uniqueIndex("uq_contract_mod_number").on(table.processId, table.modificationNumber),
-    index("idx_contract_mods_process").on(table.processId, table.status),
+    uniqueIndex('uq_contract_mod_number').on(table.processId, table.modificationNumber),
+    index('idx_contract_mods_process').on(table.processId, table.status),
   ],
 );
 
 export const contractTerminations = pgTable(
-  "contract_terminations",
+  'contract_terminations',
   {
-    id: serial("id").primaryKey(),
-    processId: integer("process_id")
-      .references(() => processes.id, { onDelete: "cascade" })
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
       .notNull(),
-    organizationId: integer("organization_id").references(() => organizations.id, {
-      onDelete: "set null",
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
     }),
-    terminationNumber: text("termination_number").notNull(),
-    terminationType: contractTerminationTypeEnum("termination_type").notNull(),
-    legalCitation: text("legal_citation").notNull(),
-    causalSummary: text("causal_summary").notNull(),
-    priorNoticeIssuedAt: timestamp("prior_notice_issued_at"),
-    priorNoticeDueAt: timestamp("prior_notice_due_at"),
-    contractorDefenseText: text("contractor_defense_text"),
-    economicLiquidationSummary: text("economic_liquidation_summary").notNull().default(""),
-    pendingBalanceUsd: numeric("pending_balance_usd", { precision: 14, scale: 2 })
+    terminationNumber: text('termination_number').notNull(),
+    terminationType: contractTerminationTypeEnum('termination_type').notNull(),
+    legalCitation: text('legal_citation').notNull(),
+    causalSummary: text('causal_summary').notNull(),
+    priorNoticeIssuedAt: timestamp('prior_notice_issued_at'),
+    priorNoticeDueAt: timestamp('prior_notice_due_at'),
+    contractorDefenseText: text('contractor_defense_text'),
+    economicLiquidationSummary: text('economic_liquidation_summary').notNull().default(''),
+    pendingBalanceUsd: numeric('pending_balance_usd', { precision: 14, scale: 2 })
       .notNull()
-      .default("0.00"),
-    penaltiesAppliedUsd: numeric("penalties_applied_usd", { precision: 14, scale: 2 })
+      .default('0.00'),
+    penaltiesAppliedUsd: numeric('penalties_applied_usd', { precision: 14, scale: 2 })
       .notNull()
-      .default("0.00"),
-    executeGuarantees: boolean("execute_guarantees").notNull().default(false),
-    notifySercopIncumplido: boolean("notify_sercop_incumplido").notNull().default(false),
-    resolutionNumber: text("resolution_number"),
-    status: contractTerminationStatusEnum("status").notNull().default("IN_LIQUIDATION"),
-    sha256Hash: text("sha256_hash").notNull(),
-    issuedByUserId: integer("issued_by_user_id")
+      .default('0.00'),
+    executeGuarantees: boolean('execute_guarantees').notNull().default(false),
+    notifySercopIncumplido: boolean('notify_sercop_incumplido').notNull().default(false),
+    resolutionNumber: text('resolution_number'),
+    status: contractTerminationStatusEnum('status').notNull().default('IN_LIQUIDATION'),
+    sha256Hash: text('sha256_hash').notNull(),
+    issuedByUserId: integer('issued_by_user_id')
       .references(() => users.id)
       .notNull(),
-    resolvedAt: timestamp("resolved_at"),
-    createdAt: timestamp("created_at").defaultNow().notNull(),
-    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+    resolvedAt: timestamp('resolved_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [
-    uniqueIndex("uq_contract_term_number").on(table.processId, table.terminationNumber),
-    index("idx_contract_terms_process").on(table.processId, table.status),
+    uniqueIndex('uq_contract_term_number').on(table.processId, table.terminationNumber),
+    index('idx_contract_terms_process').on(table.processId, table.status),
   ],
 );
 
 export interface FoliatedDossierItem {
   folioNumber: number;
-  phase: "PREPARATORIA" | "PRECONTRACTUAL" | "GOBERNANZA_SOD" | "CONTRACTUAL" | "CIERRE_CGE";
+  phase: 'PREPARATORIA' | 'PRECONTRACTUAL' | 'GOBERNANZA_SOD' | 'CONTRACTUAL' | 'CIERRE_CGE';
   sourceType: string;
   documentCode: string;
   title: string;
@@ -2187,35 +2283,172 @@ export interface FoliatedDossierItem {
 }
 
 export const electronicDossierExports = pgTable(
-  "electronic_dossier_exports",
+  'electronic_dossier_exports',
   {
-    id: serial("id").primaryKey(),
-    processId: integer("process_id")
-      .references(() => processes.id, { onDelete: "cascade" })
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
       .notNull(),
-    organizationId: integer("organization_id").references(() => organizations.id, {
-      onDelete: "set null",
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'set null',
     }),
-    folioCode: text("folio_code").notNull(),
-    totalFolios: integer("total_folios").notNull().default(0),
-    verifiedHashesCount: integer("verified_hashes_count").notNull().default(0),
-    brokenChainCount: integer("broken_chain_count").notNull().default(0),
-    integrityStatus: dossierIntegrityStatusEnum("integrity_status")
+    folioCode: text('folio_code').notNull(),
+    totalFolios: integer('total_folios').notNull().default(0),
+    verifiedHashesCount: integer('verified_hashes_count').notNull().default(0),
+    brokenChainCount: integer('broken_chain_count').notNull().default(0),
+    integrityStatus: dossierIntegrityStatusEnum('integrity_status')
       .notNull()
-      .default("VERIFIED_INTACT"),
-    manifestJson: jsonb("manifest_json").$type<FoliatedDossierItem[]>().notNull().default([]),
-    rootMerkleSha256: text("root_merkle_sha256").notNull(),
-    exportedByUserId: integer("exported_by_user_id")
+      .default('VERIFIED_INTACT'),
+    manifestJson: jsonb('manifest_json').$type<FoliatedDossierItem[]>().notNull().default([]),
+    rootMerkleSha256: text('root_merkle_sha256').notNull(),
+    exportedByUserId: integer('exported_by_user_id')
       .references(() => users.id)
       .notNull(),
-    createdAt: timestamp("created_at").defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
-    uniqueIndex("uq_dossier_export_code").on(table.processId, table.folioCode),
-    index("idx_dossier_exports_process").on(table.processId, table.createdAt),
+    uniqueIndex('uq_dossier_export_code').on(table.processId, table.folioCode),
+    index('idx_dossier_exports_process').on(table.processId, table.createdAt),
   ],
 );
 
+// ============================================================================
+// 17. GUÍA "CERO ABANDONO" SRI/RUP, COPILOTO PLIEGO-A-OFERTA Y VERIFICADOR FIRMAEC
+// ============================================================================
+
+export interface OfferAnnexDraftItem {
+  id: string;
+  code: string;
+  title: string;
+  mandatory: boolean;
+  requiresFirmaEc: boolean;
+  sourceReference: string;
+  content: string;
+  updatedAt: string;
+}
+
+export interface OfferPliegoExtractedSpec {
+  soceCode: string | null;
+  entityName: string | null;
+  processTitle: string | null;
+  procedureType: string | null;
+  cpcCode: string | null;
+  budgetUsd: number | null;
+  deliveryDays: number | null;
+  offerValidityDays: number | null;
+  paymentTerms: string | null;
+  questionsDeadline: string | null;
+  submissionDeadline: string | null;
+  technicalRequirements: string[];
+  experienceRequirements: string[];
+  evaluationCriteria: string[];
+  requiredGuarantees: string[];
+  criticalAlerts: Array<{
+    severity: 'HIGH' | 'MEDIUM' | 'INFO';
+    title: string;
+    detail: string;
+  }>;
+  summary: string;
+}
+
+export interface FirmaEcFileVerificationItem {
+  fileName: string;
+  extension: string;
+  sizeBytes: number;
+  sha256Hash: string;
+  isPdf: boolean;
+  signatureDetected: boolean;
+  signatureCount: number;
+  byteRangeValid: boolean;
+  trailingBytesAfterSig: number;
+  subFilters: string[];
+  signerHint: string | null;
+  issuerHint: string | null;
+  ecuadorCaDetected: string | null;
+  signingTimeHint: string | null;
+  status: 'SIGNED_VALID_STRUCTURE' | 'SIGNED_WITH_WARNINGS' | 'UNSIGNED_PDF' | 'TAMPERED_OR_INVALID' | 'NON_PDF_FILE';
+  findings: string[];
+}
+
+export interface FirmaEcVerificationReport {
+  packageFileName: string;
+  packageType: 'PDF' | 'ZIP';
+  packageSha256: string;
+  totalFiles: number;
+  pdfFilesCount: number;
+  signedPdfCount: number;
+  unsignedPdfCount: number;
+  invalidOrTamperedCount: number;
+  verdict: 'READY_FOR_SOCE' | 'WARNINGS' | 'BLOCKED';
+  summary: string;
+  verifiedAt: string;
+  files: FirmaEcFileVerificationItem[];
+}
+
+export const supplierEnablementTrackers = pgTable(
+  'supplier_enablement_trackers',
+  {
+    id: serial('id').primaryKey(),
+    supplierOrgId: integer('supplier_org_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    completedStepCodesJson: jsonb('completed_step_codes_json')
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    stepNotesJson: jsonb('step_notes_json')
+      .$type<Record<string, string>>()
+      .notNull()
+      .default({}),
+    targetFirstBidDate: timestamp('target_first_bid_date'),
+    updatedByUserId: integer('updated_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [uniqueIndex('uq_enablement_tracker_org').on(table.supplierOrgId)],
+);
+
+export const supplierOfferPackages = pgTable(
+  'supplier_offer_packages',
+  {
+    id: serial('id').primaryKey(),
+    supplierOrgId: integer('supplier_org_id')
+      .references(() => organizations.id, { onDelete: 'cascade' })
+      .notNull(),
+    bidAnalysisId: integer('bid_analysis_id').references(() => bidAnalyses.id, {
+      onDelete: 'set null',
+    }),
+    soceCode: text('soce_code').notNull(),
+    entityName: text('entity_name').notNull(),
+    processTitle: text('process_title').notNull(),
+    procedureType: text('procedure_type').notNull().default('SUBASTA_INVERSA'),
+    cpcCode: text('cpc_code').notNull().default(''),
+    budgetUsd: numeric('budget_usd', { precision: 14, scale: 2 }).notNull().default('0.00'),
+    sourceFileName: text('source_file_name'),
+    sourceSha256Hash: text('source_sha256_hash'),
+    extractionModel: text('extraction_model').notNull().default('gemini-helium'),
+    extractedSpecJson: jsonb('extracted_spec_json')
+      .$type<OfferPliegoExtractedSpec>()
+      .notNull(),
+    annexDraftsJson: jsonb('annex_drafts_json')
+      .$type<OfferAnnexDraftItem[]>()
+      .notNull()
+      .default([]),
+    firmaEcVerificationJson: jsonb('firma_ec_verification_json').$type<FirmaEcVerificationReport | null>(),
+    status: text('status').notNull().default('DRAFT'), // DRAFT | ANNEXES_READY | FIRMAEC_VERIFIED
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_offer_packages_org').on(table.supplierOrgId, table.createdAt),
+    index('idx_offer_packages_soce').on(table.supplierOrgId, table.soceCode),
+  ],
+);
 
 // ============================================================================
 // RELACIONES DRIZZLE

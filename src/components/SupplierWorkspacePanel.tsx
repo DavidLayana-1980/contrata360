@@ -3,11 +3,13 @@ import {
   AlertOctagon,
   AlertTriangle,
   Bell,
+  BookOpenCheck,
   CheckCircle2,
   ClipboardCheck,
   Clock,
   Copy,
   Download,
+  FileCheck2,
   FileSearch,
   FileText,
   FileUp,
@@ -40,12 +42,14 @@ import {
   type VaultReusabilityScope,
 } from '../types/block5.ts';
 import { SupplierVaultAlertsPanel } from './SupplierVaultAlertsPanel.tsx';
+import { SupplierEnablementGuidePanel } from './SupplierEnablementGuidePanel.tsx';
+import { SupplierOfferCopilotPanel } from './SupplierOfferCopilotPanel.tsx';
 
 interface SupplierWorkspacePanelProps {
   data: WorkspaceBootstrap;
 }
 
-type SupplierTab = 'bids' | 'vault';
+type SupplierTab = 'bids' | 'vault' | 'guide' | 'copilot';
 type VaultSubTab = 'documents' | 'alerts';
 
 const SAMPLE_TDR_TEXT = `TÉRMINOS DE REFERENCIA — ADQUISICIÓN DE ESTACIONES DE TRABAJO Y PORTÁTILES
@@ -1112,8 +1116,31 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
             ({vault?.summary.total ?? 0})
           </span>
         </button>
+        <button
+          type="button"
+          onClick={() => setTab('guide')}
+          className={`inline-flex min-h-[42px] items-center gap-2 border-b-2 pb-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
+            tab === 'guide'
+              ? 'border-ec-blue-900 text-ec-blue-900'
+              : 'border-transparent text-slate-500 hover:text-ec-blue-900'
+          }`}
+        >
+          <BookOpenCheck className="h-4 w-4" />
+          Guía SRI / RUP
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('copilot')}
+          className={`inline-flex min-h-[42px] items-center gap-2 border-b-2 pb-2.5 text-sm font-semibold transition-colors whitespace-nowrap ${
+            tab === 'copilot'
+              ? 'border-ec-blue-900 text-ec-blue-900'
+              : 'border-transparent text-slate-500 hover:text-ec-blue-900'
+          }`}
+        >
+          <FileCheck2 className="h-4 w-4" />
+          Copiloto Oferta y FirmaEC
+        </button>
       </div>
-
       {/* ================================================================= */}
       {/* TAB 1: MESA DE ANÁLISIS DE PLIEGOS Y TDR                          */}
       {/* ================================================================= */}
@@ -1197,6 +1224,7 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                   />
                 </div>
               </div>
+
               <div className="grid gap-4 md:grid-cols-4">
                 <div className="md:col-span-2">
                   <label className="block text-xs font-medium text-slate-700">
@@ -1769,7 +1797,6 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                         </div>
                       )}
                   </div>
-
                   {/* Parámetros de evaluación */}
                   <div className="rounded-lg border border-slate-200 bg-white">
                     <div className="border-b border-slate-200 px-5 py-3.5">
@@ -1832,6 +1859,7 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
           )}
         </div>
       )}
+
       {/* ================================================================= */}
       {/* TAB 2: BÓVEDA HABILITANTE EN 6 CARPETAS, VERSIONES Y ALERTAS      */}
       {/* ================================================================= */}
@@ -2589,6 +2617,26 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
             </div>
           )}
         </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 3: GUÍA "CERO ABANDONO" SRI / RUP / FIRMAEC / SOCE (BLOQUE 17)*/}
+      {/* ================================================================= */}
+      {tab === 'guide' && (
+        <SupplierEnablementGuidePanel
+          organizationId={activeOrgId}
+          onNavigateTab={(targetTab) => setTab(targetTab)}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* TAB 4: COPILOTO PLIEGO-A-OFERTA Y VERIFICADOR FIRMAEC (BLOQUE 17) */}
+      {/* ================================================================= */}
+      {tab === 'copilot' && (
+        <SupplierOfferCopilotPanel
+          organizationId={activeOrgId}
+          organizationName={vault?.organization?.name || 'Empresa activa'}
+        />
       )}
 
       {/* Modal Nivel 3 (Blindaje Rojo): confirmación reforzada ante riesgo descalificante */}

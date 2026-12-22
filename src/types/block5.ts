@@ -502,3 +502,146 @@ export const VAULT_FOLDERS_UI: Array<{
     defaultScope: 'PROCESS_SPECIFIC',
   },
 ];
+
+// ============================================================================
+// BLOQUE 17: GUÍA "CERO ABANDONO" SRI/RUP + COPILOTO OFERTAS + FIRMAEC
+// ============================================================================
+
+export type EnablementStepCode =
+  | 'STEP_01_RUC_SRI'
+  | 'STEP_02_CUMPLIMIENTO_SRI_IESS'
+  | 'STEP_03_FIRMA_ELECTRONICA'
+  | 'STEP_04_REGISTRO_RUP_SERCOP'
+  | 'STEP_05_PERFIL_INTEGRIDAD'
+  | 'STEP_06_BOVEDA_HABILITANTE'
+  | 'STEP_07_PRIMERA_OFERTA_FIRMAEC';
+
+export interface EnablementStepStateDto {
+  code: EnablementStepCode;
+  order: number;
+  phase: 'SRI' | 'FIRMA_EC' | 'SERCOP_RUP' | 'SOCE_OFERTA';
+  title: string;
+  estimatedMinutes: number;
+  summary: string;
+  officialPortalLabel: string;
+  officialPortalUrl: string;
+  commonTrapWarning: string;
+  checklistActions: string[];
+  internalTargetTab: 'vault' | 'copilot' | 'bids';
+  internalActionLabel: string;
+  autoCompleted: boolean;
+  autoReason: string | null;
+  manualCompleted: boolean;
+  completed: boolean;
+  notes: string;
+}
+
+export interface SupplierEnablementGuideDto {
+  organizationId: number;
+  organizationName: string;
+  organizationRuc: string;
+  completedCount: number;
+  totalSteps: number;
+  progressPct: number;
+  remainingEstimatedMinutes: number;
+  nextRecommendedStepCode: EnablementStepCode | null;
+  nextRecommendedStepTitle: string | null;
+  targetFirstBidDate: string | null;
+  steps: EnablementStepStateDto[];
+  updatedAt: string | null;
+}
+
+export interface OfferAnnexDraftDto {
+  id: string;
+  code: string;
+  title: string;
+  mandatory: boolean;
+  requiresFirmaEc: boolean;
+  sourceReference: string;
+  content: string;
+  updatedAt: string;
+}
+
+export interface OfferPliegoExtractedSpecDto {
+  soceCode: string | null;
+  entityName: string | null;
+  processTitle: string | null;
+  procedureType: string | null;
+  cpcCode: string | null;
+  budgetUsd: number | null;
+  deliveryDays: number | null;
+  offerValidityDays: number | null;
+  paymentTerms: string | null;
+  questionsDeadline: string | null;
+  submissionDeadline: string | null;
+  technicalRequirements: string[];
+  experienceRequirements: string[];
+  evaluationCriteria: string[];
+  requiredGuarantees: string[];
+  criticalAlerts: Array<{
+    severity: 'HIGH' | 'MEDIUM' | 'INFO';
+    title: string;
+    detail: string;
+  }>;
+  summary: string;
+}
+
+export interface FirmaEcFileVerificationDto {
+  fileName: string;
+  extension: string;
+  sizeBytes: number;
+  sha256Hash: string;
+  isPdf: boolean;
+  signatureDetected: boolean;
+  signatureCount: number;
+  byteRangeValid: boolean;
+  trailingBytesAfterSig: number;
+  subFilters: string[];
+  signerHint: string | null;
+  issuerHint: string | null;
+  ecuadorCaDetected: string | null;
+  signingTimeHint: string | null;
+  status:
+    | 'SIGNED_VALID_STRUCTURE'
+    | 'SIGNED_WITH_WARNINGS'
+    | 'UNSIGNED_PDF'
+    | 'TAMPERED_OR_INVALID'
+    | 'NON_PDF_FILE';
+  findings: string[];
+}
+
+export interface FirmaEcVerificationReportDto {
+  packageFileName: string;
+  packageType: 'PDF' | 'ZIP';
+  packageSha256: string;
+  totalFiles: number;
+  pdfFilesCount: number;
+  signedPdfCount: number;
+  unsignedPdfCount: number;
+  invalidOrTamperedCount: number;
+  verdict: 'READY_FOR_SOCE' | 'WARNINGS' | 'BLOCKED';
+  summary: string;
+  verifiedAt: string;
+  files: FirmaEcFileVerificationDto[];
+}
+
+export interface SupplierOfferPackageDto {
+  id: number;
+  supplierOrgId: number;
+  bidAnalysisId: number | null;
+  soceCode: string;
+  entityName: string;
+  processTitle: string;
+  procedureType: string;
+  cpcCode: string;
+  budgetUsd: number;
+  sourceFileName: string | null;
+  sourceSha256Hash: string | null;
+  extractionModel: string;
+  extractedSpec: OfferPliegoExtractedSpecDto;
+  annexDrafts: OfferAnnexDraftDto[];
+  firmaEcVerification: FirmaEcVerificationReportDto | null;
+  status: 'DRAFT' | 'ANNEXES_READY' | 'FIRMAEC_VERIFIED';
+  createdAt: string;
+  updatedAt: string;
+}
