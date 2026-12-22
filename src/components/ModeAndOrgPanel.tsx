@@ -4,7 +4,9 @@ import {
   Building2,
   CheckCircle2,
   Loader2,
+  Lock,
   Plus,
+  RefreshCw,
   Search,
   Settings2,
   ShieldCheck,
@@ -66,11 +68,21 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
   const [creatingClient, setCreatingClient] = useState(false);
 
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [revalidatingSri, setRevalidatingSri] = useState(false);
 
   const consultantOrg = data.memberships.find((m) => m.type === 'CONSULTANT') ?? null;
   const activeEntity = data.memberships.find(
     (m) => m.organizationId === activeOrgId && m.type === 'ENTITY',
   );
+  const activeOrgSummary =
+    data.memberships.find((m) => m.organizationId === activeOrgId) ??
+    (() => {
+      const c = data.clientRucs.find((r) => r.supplierOrgId === activeOrgId);
+      return c
+        ? { organizationId: c.supplierOrgId, name: c.name, ruc: c.ruc, type: 'SUPPLIER' as const }
+        : null;
+    })();
+  const sriProfile = data.activeOrgSriProfile ?? null;
 
   // Configuración multi-tenant institucional (Año 2 / Entidad Pública)
   const tc = data.tenantConfig;
@@ -277,6 +289,35 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
     }
   };
 
+  const handleRevalidateSri = async () => {
+    if (!activeOrgId) return;
+    setRevalidatingSri(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/workspace/organizations/${activeOrgId}/sri-revalidate`, {
+        method: 'POST',
+      });
+      const payload = (await res.json()) as {
+        message?: string;
+        error?: string;
+        foundInOfficialRegistry?: boolean;
+      };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo revalidar la ficha del SRI.');
+      await onRefresh();
+      setFeedback({
+        type: 'ok',
+        text: payload.message || 'Ficha oficial del SRI revalidada y blindada.',
+      });
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Error revalidando RUC en el SRI.',
+      });
+    } finally {
+      setRevalidatingSri(false);
+    }
+  };
+
   const handleToggleSodMode = async (newMode: 'STRICT_CORPORATE' | 'SMALL_ENTITY_LT3') => {
     if (!activeEntity) return;
     setFeedback(null);
@@ -437,6 +478,159 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
         </div>
       </section>
 
+      {activeOrgSummary && (
+        <section className="rounded-lg border border-ec-blue-200 bg-white">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-ec-border bg-ec-blue-50/70 px-6 py-4">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-semibold text-ec-blue-950">
+                <Lock className="h-4 w-4 text-ec-blue-800" />
+                <span>
+                  Ficha Oficial SRI Verificada (Nivel 1 — Solo lectura) · {activeOrgSummary.name}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-600">
+                RUC{' '}
+                <span className="font-mono font-semibold text-ec-blue-900 tabular-nums">
+                  {activeOrgSummary.ruc}
+                </span>
+                {' · '}
+                {sriProfile?.sriVerifiedAt
+                  ? `Última verificación oficial: ${new Date(sriProfile.sriVerifiedAt).toLocaleString('es-EC')}`
+                  : 'Pendiente de sincronización directa con SRI'}
+                {sriProfile?.rupStatus ? ` · RUP: ${sriProfile.rupStatus}` : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={revalidatingSri}
+              onClick={() => void handleRevalidateSri()}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-md bg-ec-blue-900 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-ec-blue-700 disabled:opacity-50"
+            >
+              {revalidatingSri ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              {revalidatingSri ? 'Consultando SRI…' : 'Revalidar con SRI'}
+            </button>
+          </div>
+
+          {sriProfile?.sriPhantomTaxpayer && (
+            <div className="border-b border-ec-red-200 bg-ec-red-50 px-6 py-3 text-xs font-semibold text-ec-red-700">
+              Alerta crítica SRI: el RUC figura marcado como contribuyente fantasma o inexistente. No
+              presentes ofertas en el SOCE hasta regularizar tu situación tributaria.
+            </div>
+          )}
+
+          {sriProfile?.sriStatus &&
+            sriProfile.sriStatus.toUpperCase() !== 'ACTIVO' &&
+            !sriProfile.sriPhantomTaxpayer && (
+              <div className="border-b border-amber-200 bg-amber-50 px-6 py-3 text-xs font-medium text-amber-900">
+                Estado tributario detectado en SRI: <strong>{sriProfile.sriStatus}</strong>. Para
+                contratar con el Estado el RUC debe constar como ACTIVO.
+              </div>
+            )}
+
+          <div className="grid gap-x-6 gap-y-4 p-6 sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">Razón social oficial (SRI)</p>
+              <p className="mt-0.5 text-sm font-medium text-ec-ink">
+                {sriProfile?.sriLegalName || activeOrgSummary.name}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">Nombre comercial</p>
+              <p className="mt-0.5 text-sm text-slate-800">
+                {sriProfile?.sriCommercialName || 'No registrado en SRI'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">Estado contribuyente SRI</p>
+              <p
+                className={`mt-0.5 text-sm font-semibold ${
+                  sriProfile?.sriStatus?.toUpperCase() === 'ACTIVO'
+                    ? 'text-emerald-700'
+                    : sriProfile?.sriStatus
+                      ? 'text-ec-red-700'
+                      : 'text-slate-500'
+                }`}
+              >
+                {sriProfile?.sriStatus || 'Sin verificar aún'}
+              </p>
+            </div>
+            <div className="sm:col-span-2 lg:col-span-2">
+              <p className="text-[11px] font-semibold text-slate-500">
+                Actividad económica principal (CIIU / SRI)
+              </p>
+              <p className="mt-0.5 text-sm text-slate-800">
+                {sriProfile?.sriMainActivity || 'Pulsa "Revalidar con SRI" para obtener la actividad económica.'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">Provincia fiscal</p>
+              <p className="mt-0.5 text-sm text-slate-800">
+                {sriProfile?.sriProvinceName || '—'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">Tipo de contribuyente</p>
+              <p className="mt-0.5 text-sm text-slate-800">
+                {sriProfile?.sriTaxpayerType || '—'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">Régimen tributario</p>
+              <p className="mt-0.5 text-sm text-slate-800">{sriProfile?.sriRegime || '—'}</p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">
+                Obligado contabilidad / Retención / Especial
+              </p>
+              <p className="mt-0.5 font-mono text-xs text-slate-800">
+                Contab.:{' '}
+                {sriProfile?.sriAccountingRequired === null || sriProfile === null
+                  ? '—'
+                  : sriProfile.sriAccountingRequired
+                    ? 'SÍ'
+                    : 'NO'}{' '}
+                · Ag. Ret.:{' '}
+                {sriProfile?.sriRetentionAgent === null || sriProfile === null
+                  ? '—'
+                  : sriProfile.sriRetentionAgent
+                    ? 'SÍ'
+                    : 'NO'}{' '}
+                · Esp.:{' '}
+                {sriProfile?.sriSpecialTaxpayer === null || sriProfile === null
+                  ? '—'
+                  : sriProfile.sriSpecialTaxpayer
+                    ? 'SÍ'
+                    : 'NO'}
+              </p>
+            </div>
+            <div className="sm:col-span-2">
+              <p className="text-[11px] font-semibold text-slate-500">Dirección matriz fiscal</p>
+              <p className="mt-0.5 text-sm text-slate-800">
+                {sriProfile?.sriMainAddress || '—'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">Representante legal (SRI)</p>
+              <p className="mt-0.5 text-sm text-slate-800">
+                {sriProfile?.sriLegalRepName
+                  ? `${sriProfile.sriLegalRepName}${sriProfile.sriLegalRepId ? ` (${sriProfile.sriLegalRepId})` : ''}`
+                  : '—'}
+              </p>
+            </div>
+          </div>
+
+          <div className="border-t border-ec-border bg-slate-50/70 px-6 py-2.5 text-[11px] text-slate-600">
+            Blindaje Nivel 1 activo: estos 13 campos provienen directamente del registro oficial del
+            SRI y están bloqueados contra edición manual para evitar inconsistencias en formularios
+            de oferta, anexos y facturación.
+          </div>
+        </section>
+      )}
+
       {activeEntity && mode === 'ENTITY_MULTIAREA' && data.entityPortalEnabled && (
         <section className="rounded-lg border border-slate-200 bg-white p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
@@ -528,7 +722,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                   onChange={(e) => setCedula(e.target.value.replace(/\D/g, ''))}
                   placeholder="1710034065"
                   className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900 tabular-nums focus:border-slate-900 focus:outline-none"
-                  />
+                />
               </div>
             </div>
 
@@ -793,8 +987,17 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                 ) : (
                   <ul className="mt-2 divide-y divide-slate-200 border-t border-b border-slate-200">
                     {data.clientRucs.map((c) => (
-                      <li key={c.linkId} className="flex items-center justify-between py-2.5 text-sm">
-                        <span className="font-medium text-slate-900">{c.name}</span>
+                      <li
+                        key={c.linkId}
+                        className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm"
+                      >
+                        <div>
+                          <span className="font-medium text-slate-900">{c.name}</span>
+                          <p className="text-[11px] text-slate-500">
+                            SRI: {c.sriStatus || 'Sin verificar'} · RUP:{' '}
+                            {c.rupStatus || 'Pendiente PDF'}
+                          </p>
+                        </div>
                         <span className="font-mono text-xs text-slate-500 tabular-nums">
                           {c.ruc}
                         </span>
@@ -1048,7 +1251,7 @@ export function ModeAndOrgPanel({ data, onChangeMode, onRefresh }: ModeAndOrgPan
                         ? `${
                             m.entitySizeMode === 'STRICT_CORPORATE' ? 'Estricto' : '< 3 servidores'
                           } · GEN ${m.genEnabled ? 'Activo' : 'Inactivo'}`
-                        : 'Aislado por RUC'}
+                        : `SRI: ${m.sriStatus || 'Pendiente'} · RUP: ${m.rupStatus || 'Sin PDF'}`}
                     </td>
                   </tr>
                 ))}

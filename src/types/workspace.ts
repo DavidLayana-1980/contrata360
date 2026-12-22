@@ -56,6 +56,40 @@ export interface TenantConfigurationRecord {
   updatedAt: string;
 }
 
+export interface OrgRupProfileDto {
+  rupStatus?: 'HABILITADO' | 'NO_HABILITADO' | 'PENDIENTE_VERIFICACION';
+  rupNumber?: string | null;
+  rucDetected?: string | null;
+  issuedAt?: string | null;
+  enabledCpcs?: string[];
+  sourceFileName?: string | null;
+  sourceSha256?: string | null;
+  parserSource?: 'PDF_SERCOP' | 'TEXT_PASTE' | 'MANUAL';
+  importedAt?: string | null;
+}
+
+export interface OrganizationSriProfileDto {
+  sriLegalName: string | null;
+  sriCommercialName: string | null;
+  sriStatus: string | null;
+  sriMainActivity: string | null;
+  sriTaxpayerType: string | null;
+  sriRegime: string | null;
+  sriAccountingRequired: boolean | null;
+  sriRetentionAgent: boolean | null;
+  sriSpecialTaxpayer: boolean | null;
+  sriPhantomTaxpayer: boolean;
+  sriMainAddress: string | null;
+  sriLegalRepName: string | null;
+  sriLegalRepId: string | null;
+  sriProvinceName: string | null;
+  sriVerifiedAt: string | null;
+  rupStatus: string | null;
+  rupNumber: string | null;
+  rupVerifiedAt: string | null;
+  rupProfile: OrgRupProfileDto;
+}
+
 export interface OrganizationMembership {
   membershipId: number;
   organizationId: number;
@@ -70,6 +104,10 @@ export interface OrganizationMembership {
   areaCode: string;
   jobTitle: string;
   isOrgAdmin: boolean;
+  sriStatus?: string | null;
+  sriMainActivity?: string | null;
+  sriVerifiedAt?: string | null;
+  rupStatus?: string | null;
 }
 
 export interface ConsultantClientRuc {
@@ -78,6 +116,10 @@ export interface ConsultantClientRuc {
   supplierOrgId: number;
   name: string;
   ruc: string;
+  sriStatus?: string | null;
+  sriMainActivity?: string | null;
+  sriVerifiedAt?: string | null;
+  rupStatus?: string | null;
 }
 
 export interface PlanRecord {
@@ -143,6 +185,7 @@ export interface WorkspaceBootstrap {
     activeRoleScope: string | null;
   };
   tenantConfig: TenantConfigurationRecord | null;
+  activeOrgSriProfile?: OrganizationSriProfileDto | null;
   memberships: OrganizationMembership[];
   clientRucs: ConsultantClientRuc[];
   plans: PlanRecord[];

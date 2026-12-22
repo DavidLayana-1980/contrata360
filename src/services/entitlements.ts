@@ -138,6 +138,10 @@ export async function getUserOrganizationsAndClients(userId: number) {
       genSercopResolution: organizations.genSercopResolution,
       genReglamentoPublishedAt: organizations.genReglamentoPublishedAt,
       genAllowedCpcs: organizations.genAllowedCpcs,
+      sriStatus: organizations.sriStatus,
+      sriMainActivity: organizations.sriMainActivity,
+      sriVerifiedAt: organizations.sriVerifiedAt,
+      rupStatus: organizations.rupStatus,
       areaCode: organizationMemberships.areaCode,
       jobTitle: organizationMemberships.jobTitle,
       isOrgAdmin: organizationMemberships.isOrgAdmin,
@@ -156,6 +160,10 @@ export async function getUserOrganizationsAndClients(userId: number) {
     supplierOrgId: number;
     name: string;
     ruc: string;
+    sriStatus: string | null;
+    sriMainActivity: string | null;
+    sriVerifiedAt: Date | null;
+    rupStatus: string | null;
   }> = [];
 
   if (consultantOrgIds.length > 0) {
@@ -166,6 +174,10 @@ export async function getUserOrganizationsAndClients(userId: number) {
         supplierOrgId: organizations.id,
         name: organizations.name,
         ruc: organizations.ruc,
+        sriStatus: organizations.sriStatus,
+        sriMainActivity: organizations.sriMainActivity,
+        sriVerifiedAt: organizations.sriVerifiedAt,
+        rupStatus: organizations.rupStatus,
       })
       .from(consultantClientRucs)
       .innerJoin(organizations, eq(consultantClientRucs.supplierOrgId, organizations.id))
@@ -177,7 +189,16 @@ export async function getUserOrganizationsAndClients(userId: number) {
       );
   }
 
-  return { memberships, clientRucs };
+  return {
+    memberships: memberships.map((m) => ({
+      ...m,
+      sriVerifiedAt: m.sriVerifiedAt ? m.sriVerifiedAt.toISOString() : null,
+    })),
+    clientRucs: clientRucs.map((c) => ({
+      ...c,
+      sriVerifiedAt: c.sriVerifiedAt ? c.sriVerifiedAt.toISOString() : null,
+    })),
+  };
 }
 
 export async function resolveEntitlements(userId: number, activeOrgId: number | null) {

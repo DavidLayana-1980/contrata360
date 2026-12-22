@@ -186,6 +186,11 @@ export function OnboardingPanel({
               {item.sha256Hash ? ` · SHA-256 ${item.sha256Hash.slice(0, 12)}…` : ''}
             </p>
           )}
+          {Boolean(item.metadataJson?.['syncedFromVault']) && (
+            <p className="mt-1 text-[11px] font-medium text-ec-blue-800">
+              Sincronizado automáticamente desde tu Bóveda Habilitante y RUP.
+            </p>
+          )}
           {(item.status === 'MISSING' || item.status === 'EXPIRED') && (
             <p
               className={`mt-1.5 text-xs ${
@@ -239,6 +244,13 @@ export function OnboardingPanel({
               {summary.optionalReady}/{summary.optionalTotal}
             </span>
           </p>
+          {(mode === 'SUPPLIER' || mode === 'CONSULTANT_MULTI_RUC') && (
+            <p className="mt-1 text-xs font-medium text-ec-blue-800">
+              Sincronización bidireccional activa: cualquier documento o Certificado RUP (PDF) que
+              cargues aquí o en la Bóveda Habilitante se refleja automáticamente en ambos módulos sin
+              duplicar archivos.
+            </p>
+          )}
         </div>
 
         {mode === 'INDIVIDUAL_SERVANT' && (

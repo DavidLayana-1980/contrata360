@@ -35,6 +35,7 @@ import {
   inspectEcuadorIdStructure,
   lookupEcuadorIdentification,
 } from '../services/ecuador-id-lookup.ts';
+import { buildSriColumnsFromLookup } from '../services/sri-profile-sync.ts';
 import { AREA_LABELS, evaluateParticipantAssignment } from '../services/sod-engine.ts';
 
 export const authRouter = Router();
@@ -55,16 +56,6 @@ function normalizeCode(raw: string): string {
   return raw.trim().toUpperCase().replace(/\s+/g, '');
 }
 
-function normalizeDigits(raw: string | undefined): string {
-  return (raw ?? '').replace(/\D/g, '');
-}
-
-function isPgUniqueViolation(err: unknown): boolean {
-  if (!err || typeof err !== 'object') return false;
-  const record = err as { code?: unknown; cause?: { code?: unknown } };
-  return record.code === '23505' || record.cause?.code === '23505';
-}
-
 interface RedemptionResult {
   ok: boolean;
   statusCode?: number;
@@ -83,169 +74,153 @@ async function redeemProcessCodeForUser(
 ): Promise<RedemptionResult> {
   const code = normalizeCode(rawCode);
 
-  const txOutcome = await db.transaction(
-    async (
-      tx,
-    ): Promise<
-      RedemptionResult & {
-        auditPayload?: {
-          orgId: number;
-          processId: number;
-          grantId: number;
-          accessCode: string;
-          areaCode: (typeof areaCodeEnum.enumValues)[number];
-          processRole: string;
-          processCode: string;
-        };
-      }
-    > => {
-      const [grant] = await tx
-        .select()
-        .from(processAccessGrants)
-        .where(eq(processAccessGrants.accessCode, code))
-        .limit(1);
+  const txOutcome = await db.transaction(async (tx): Promise<RedemptionResult & { auditPayload?: { orgId: number; processId: number; grantId: number; accessCode: string; areaCode: typeof areaCodeEnum.enumValues[number]; processRole: string; processCode: string } }> => {
+    const [grant] = await tx
+      .select()
+      .from(processAccessGrants)
+      .where(eq(processAccessGrants.accessCode, code))
+      .limit(1);
 
-      if (!grant) {
-        return {
-          ok: false,
-          statusCode: 404,
-          error: `El código de proceso "${code}" no existe. Verifica con el Administrador de tu entidad.`,
-        };
-      }
+    if (!grant) {
+      return {
+        ok: false,
+        statusCode: 404,
+        error: `El código de proceso "${code}" no existe. Verifica con el Administrador de tu entidad.`,
+      };
+    }
 
-      if (!grant.isActive) {
-        return {
-          ok: false,
-          statusCode: 410,
-          error: 'Este código de acceso por proceso fue revocado por la entidad.',
-        };
-      }
+    if (!grant.isActive) {
+      return {
+        ok: false,
+        statusCode: 410,
+        error: 'Este código de acceso por proceso fue revocado por la entidad.',
+      };
+    }
 
-      if (grant.expiresAt && grant.expiresAt.getTime() < Date.now()) {
-        return {
-          ok: false,
-          statusCode: 410,
-          error: 'Este código de acceso por proceso expiró. Solicita uno nuevo a Compras Públicas.',
-        };
-      }
+    if (grant.expiresAt && grant.expiresAt.getTime() < Date.now()) {
+      return {
+        ok: false,
+        statusCode: 410,
+        error: 'Este código de acceso por proceso expiró. Solicita uno nuevo a Compras Públicas.',
+      };
+    }
 
-      if (grant.redeemedByUserId && grant.redeemedByUserId !== targetUser.id) {
+    if (grant.redeemedByUserId && grant.redeemedByUserId !== targetUser.id) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'Este código de delegación ya fue canjeado por otro funcionario.',
+      };
+    }
+
+    if (
+      grant.invitedEmail &&
+      grant.invitedEmail.trim().toLowerCase() !== targetUser.email.trim().toLowerCase()
+    ) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: `Este código está restringido al correo institucional ${grant.invitedEmail}.`,
+      };
+    }
+
+    const [proc] = await tx
+      .select()
+      .from(processes)
+      .where(eq(processes.id, grant.processId))
+      .limit(1);
+
+    if (!proc) {
+      return { ok: false, statusCode: 404, error: 'El expediente asociado ya no existe.' };
+    }
+
+    const [org] = proc.organizationId
+      ? await tx
+          .select()
+          .from(organizations)
+          .where(eq(organizations.id, proc.organizationId))
+          .limit(1)
+      : [];
+
+    const existingParticipants = await tx
+      .select({
+        userId: processParticipants.userId,
+        areaCode: processParticipants.areaCode,
+        processRole: processParticipants.processRole,
+      })
+      .from(processParticipants)
+      .where(eq(processParticipants.processId, proc.id));
+
+    const alreadyAssignedSameArea = existingParticipants.some(
+      (p) => p.userId === targetUser.id && p.areaCode === grant.areaCode,
+    );
+
+    let warnings: string[] = [];
+
+    if (!alreadyAssignedSameArea) {
+      const sodResult = evaluateParticipantAssignment({
+        entitySizeMode: org?.entitySizeMode ?? 'STRICT_CORPORATE',
+        budgetUsd: Number(proc.budgetUsd),
+        targetUserId: targetUser.id,
+        targetAreaCode: grant.areaCode,
+        targetProcessRole: grant.processRole,
+        existingParticipants,
+        targetUserSercopCertNumber: targetUser.sercopCertNumber,
+        targetUserSercopCertExpiresAt: targetUser.sercopCertExpiresAt,
+      });
+
+      if (!sodResult.allowed) {
         return {
           ok: false,
           statusCode: 409,
-          error: 'Este código de delegación ya fue canjeado por otro funcionario.',
+          error:
+            sodResult.blockingReason ||
+            'El código no puede canjearse porque genera un conflicto de Segregación de Funciones (NCI 401-01) en este expediente.',
         };
       }
 
-      if (
-        grant.invitedEmail &&
-        grant.invitedEmail.trim().toLowerCase() !== targetUser.email.trim().toLowerCase()
-      ) {
-        return {
-          ok: false,
-          statusCode: 403,
-          error: `Este código está restringido al correo institucional ${grant.invitedEmail}.`,
-        };
-      }
+      warnings = sodResult.warnings;
 
-      const [proc] = await tx
-        .select()
-        .from(processes)
-        .where(eq(processes.id, grant.processId))
-        .limit(1);
-
-      if (!proc) {
-        return { ok: false, statusCode: 404, error: 'El expediente asociado ya no existe.' };
-      }
-
-      const [org] = proc.organizationId
-        ? await tx
-            .select()
-            .from(organizations)
-            .where(eq(organizations.id, proc.organizationId))
-            .limit(1)
-        : [];
-
-      const existingParticipants = await tx
-        .select({
-          userId: processParticipants.userId,
-          areaCode: processParticipants.areaCode,
-          processRole: processParticipants.processRole,
-        })
-        .from(processParticipants)
-        .where(eq(processParticipants.processId, proc.id));
-
-      const alreadyAssignedSameArea = existingParticipants.some(
-        (p) => p.userId === targetUser.id && p.areaCode === grant.areaCode,
-      );
-
-      let warnings: string[] = [];
-
-      if (!alreadyAssignedSameArea) {
-        const sodResult = evaluateParticipantAssignment({
-          entitySizeMode: org?.entitySizeMode ?? 'STRICT_CORPORATE',
-          budgetUsd: Number(proc.budgetUsd),
-          targetUserId: targetUser.id,
-          targetAreaCode: grant.areaCode,
-          targetProcessRole: grant.processRole,
-          existingParticipants,
-          targetUserSercopCertNumber: targetUser.sercopCertNumber,
-          targetUserSercopCertExpiresAt: targetUser.sercopCertExpiresAt,
-        });
-
-        if (!sodResult.allowed) {
-          return {
-            ok: false,
-            statusCode: 409,
-            error:
-              sodResult.blockingReason ||
-              'El código no puede canjearse porque genera un conflicto de Segregación de Funciones (NCI 401-01) en este expediente.',
-          };
-        }
-
-        warnings = sodResult.warnings;
-
-        await tx.insert(processParticipants).values({
-          processId: proc.id,
-          userId: targetUser.id,
-          areaCode: grant.areaCode,
-          processRole: grant.processRole,
-          hasVote: sodResult.effectiveHasVote,
-          sodExceptionApproved: false,
-          sodExceptionJustification: null,
-        });
-      }
-
-      if (!grant.redeemedByUserId) {
-        await tx
-          .update(processAccessGrants)
-          .set({
-            redeemedByUserId: targetUser.id,
-            redeemedAt: new Date(),
-          })
-          .where(eq(processAccessGrants.id, grant.id));
-      }
-
-      return {
-        ok: true,
+      await tx.insert(processParticipants).values({
         processId: proc.id,
-        processCode: proc.code,
-        processTitle: proc.title,
+        userId: targetUser.id,
         areaCode: grant.areaCode,
         processRole: grant.processRole,
-        warnings,
-        auditPayload: {
-          orgId: grant.organizationId,
-          processId: proc.id,
-          grantId: grant.id,
-          accessCode: grant.accessCode,
-          areaCode: grant.areaCode,
-          processRole: grant.processRole,
-          processCode: proc.code,
-        },
-      };
-    },
-  );
+        hasVote: sodResult.effectiveHasVote,
+        sodExceptionApproved: false,
+        sodExceptionJustification: null,
+      });
+    }
+
+    if (!grant.redeemedByUserId) {
+      await tx
+        .update(processAccessGrants)
+        .set({
+          redeemedByUserId: targetUser.id,
+          redeemedAt: new Date(),
+        })
+        .where(eq(processAccessGrants.id, grant.id));
+    }
+
+    return {
+      ok: true,
+      processId: proc.id,
+      processCode: proc.code,
+      processTitle: proc.title,
+      areaCode: grant.areaCode,
+      processRole: grant.processRole,
+      warnings,
+      auditPayload: {
+        orgId: grant.organizationId,
+        processId: proc.id,
+        grantId: grant.id,
+        accessCode: grant.accessCode,
+        areaCode: grant.areaCode,
+        processRole: grant.processRole,
+        processCode: proc.code,
+      },
+    };
+  });
 
   if (txOutcome.ok && txOutcome.auditPayload) {
     const ap = txOutcome.auditPayload;
@@ -373,7 +348,7 @@ authRouter.post('/logout-all', requireAuth, async (req: AuthRequest, res) => {
 
 authRouter.get('/lookup-id/:id', sriLookupRateLimit, async (req, res) => {
   try {
-    const rawId = normalizeDigits(String(req.params['id'] ?? ''));
+    const rawId = String(req.params['id'] ?? '').replace(/\D/g, '');
     if (rawId.length !== 10 && rawId.length !== 13) {
       res.status(400).json({
         error: 'Ingresa una cédula de 10 dígitos o un RUC de 13 dígitos para verificar.',
@@ -401,7 +376,7 @@ const registerSchema = z.object({
   cedula: z
     .string()
     .trim()
-    .transform((v) => normalizeDigits(v))
+    .transform((v) => v.replace(/\D/g, ''))
     .refine((v) => /^\d{10}$/.test(v), 'Ingresa tu cédula ecuatoriana de 10 dígitos.'),
   email: z.string().trim().email('Ingresa un correo electrónico válido.'),
   password: z
@@ -410,11 +385,7 @@ const registerSchema = z.object({
     .max(120, 'Contraseña demasiado extensa.'),
   fullName: z.string().trim().min(3, 'Ingresa tu nombre completo.').max(140),
   orgName: z.string().trim().max(160).optional(),
-  ruc: z
-    .string()
-    .trim()
-    .transform((v) => normalizeDigits(v))
-    .optional(),
+  ruc: z.string().trim().max(13).optional(),
   entitySizeMode: z.enum(entitySizeModeEnum.enumValues).optional(),
   areaCode: z.enum(areaCodeEnum.enumValues).optional(),
   jobTitle: z.string().trim().max(120).optional(),
@@ -455,14 +426,13 @@ authRouter.post('/register', authRateLimit, async (req, res) => {
     }
 
     const normalizedEmail = input.email.toLowerCase();
-    const cleanedRuc = input.ruc || '';
 
     if (input.portal === 'ENTITY_CONSOLE') {
       if (!input.orgName || input.orgName.trim().length < 3) {
         res.status(400).json({ error: 'Ingresa el nombre oficial de la Entidad Pública.' });
         return;
       }
-      if (!/^\d{13}$/.test(cleanedRuc)) {
+      if (!input.ruc || !/^\d{13}$/.test(input.ruc)) {
         res.status(400).json({ error: 'El RUC institucional debe tener exactamente 13 dígitos.' });
         return;
       }
@@ -475,7 +445,7 @@ authRouter.post('/register', authRateLimit, async (req, res) => {
         });
         return;
       }
-      if (!/^\d{13}$/.test(cleanedRuc)) {
+      if (!input.ruc || !/^\d{13}$/.test(input.ruc)) {
         res.status(400).json({ error: 'El RUC del oferente debe tener exactamente 13 dígitos.' });
         return;
       }
@@ -491,6 +461,13 @@ authRouter.post('/register', authRateLimit, async (req, res) => {
             : 'SUPPLIER';
 
     const passwordHash = hashPassword(input.password);
+
+    // Persistencia Nivel 1 (Blindaje Azul): consultar y almacenar los 13 campos oficiales del SRI en servidor
+    const sriLookupForOrg =
+      (input.portal === 'ENTITY_CONSOLE' || input.portal === 'SUPPLIER_PORTAL') && input.ruc
+        ? await lookupEcuadorIdentification(input.ruc.trim()).catch(() => null)
+        : null;
+    const sriOrgColumns = buildSriColumnsFromLookup(sriLookupForOrg);
 
     const txResult = await db.transaction(async (tx) => {
       const [existingUser] = await tx
@@ -520,18 +497,18 @@ authRouter.post('/register', authRateLimit, async (req, res) => {
         };
       }
 
-      if ((input.portal === 'ENTITY_CONSOLE' || input.portal === 'SUPPLIER_PORTAL') && cleanedRuc) {
+      if ((input.portal === 'ENTITY_CONSOLE' || input.portal === 'SUPPLIER_PORTAL') && input.ruc) {
         const targetOrgType = input.portal === 'ENTITY_CONSOLE' ? 'ENTITY' : 'SUPPLIER';
         const [existingOrg] = await tx
           .select({ id: organizations.id, name: organizations.name })
           .from(organizations)
-          .where(and(eq(organizations.ruc, cleanedRuc), eq(organizations.type, targetOrgType)))
+          .where(and(eq(organizations.ruc, input.ruc), eq(organizations.type, targetOrgType)))
           .limit(1);
 
         if (existingOrg) {
           return {
             conflict: 409 as const,
-            error: `El RUC ${cleanedRuc} ya se encuentra registrado bajo "${existingOrg.name}". Si perteneces a esta organización, solicita al administrador que te asigne un rol o un código de acceso por proceso.`,
+            error: `El RUC ${input.ruc} ya se encuentra registrado bajo "${existingOrg.name}". Si perteneces a esta organización, solicita al administrador que te asigne un rol o un código de acceso por proceso.`,
           };
         }
       }
@@ -572,15 +549,18 @@ authRouter.post('/register', authRateLimit, async (req, res) => {
       let createdOrgMeta: { id: number; type: string; ruc: string; entitySizeMode: string } | null =
         null;
 
-      if (input.portal === 'ENTITY_CONSOLE' && input.orgName && cleanedRuc) {
+      if (input.portal === 'ENTITY_CONSOLE' && input.orgName && input.ruc) {
         const [createdOrg] = await tx
           .insert(organizations)
           .values({
             type: 'ENTITY',
-            name: input.orgName.trim(),
-            ruc: cleanedRuc,
+            name: sriLookupForOrg?.foundInOfficialRegistry && sriLookupForOrg.legalName
+              ? sriLookupForOrg.legalName
+              : input.orgName.trim(),
+            ruc: input.ruc.trim(),
             entitySizeMode: input.entitySizeMode ?? 'STRICT_CORPORATE',
             genEnabled: false,
+            ...sriOrgColumns,
             createdByUserId: userRow.id,
           })
           .returning();
@@ -621,15 +601,18 @@ authRouter.post('/register', authRateLimit, async (req, res) => {
           isOrgAdmin: true,
           isActive: true,
         });
-      } else if (input.portal === 'SUPPLIER_PORTAL' && input.orgName && cleanedRuc) {
+      } else if (input.portal === 'SUPPLIER_PORTAL' && input.orgName && input.ruc) {
         const [createdOrg] = await tx
           .insert(organizations)
           .values({
             type: input.supplierKind === 'CONSULTANT' ? 'CONSULTANT' : 'SUPPLIER',
-            name: input.orgName.trim(),
-            ruc: cleanedRuc,
+            name: sriLookupForOrg?.foundInOfficialRegistry && sriLookupForOrg.legalName
+              ? sriLookupForOrg.legalName
+              : input.orgName.trim(),
+            ruc: input.ruc.trim(),
             entitySizeMode: 'STRICT_CORPORATE',
             genEnabled: false,
+            ...sriOrgColumns,
             createdByUserId: userRow.id,
           })
           .returning();
@@ -669,8 +652,7 @@ authRouter.post('/register', authRateLimit, async (req, res) => {
       await recordAuditEvent({
         organizationId: createdOrgMeta.id,
         actorUserId: userRow.id,
-        actorAreaCode:
-          input.portal === 'ENTITY_CONSOLE' ? (input.areaCode ?? 'COMPRAS_PUBLICAS') : undefined,
+        actorAreaCode: input.portal === 'ENTITY_CONSOLE' ? (input.areaCode ?? 'COMPRAS_PUBLICAS') : undefined,
         action:
           input.portal === 'ENTITY_CONSOLE'
             ? 'ENTITY_CONSOLE_REGISTERED'
@@ -911,11 +893,7 @@ authRouter.post('/redeem-process-code', requireAuth, async (req: AuthRequest, re
 // PORTAL 1: CONSOLA CENTRAL DE ROLES Y CÓDIGOS POR PROCESO (ENTIDAD PÚBLICA)
 // ============================================================================
 
-function requireEntityPortalEnabled(
-  _req: AuthRequest,
-  res: import('express').Response,
-  next: import('express').NextFunction,
-): void {
+function requireEntityPortalEnabled(_req: AuthRequest, res: import('express').Response, next: import('express').NextFunction): void {
   if (!isEntityPortalEnabledServer()) {
     res.status(403).json({
       error: 'La consola de Entidades Públicas no está habilitada en este entorno.',
@@ -965,7 +943,7 @@ authRouter.get(
             email: users.email,
             cedula: users.cedula,
             sercopCertNumber: users.sercopCertNumber,
-            passwordHash: users.passwordHash,
+            hasPassword: users.passwordHash,
             areaCode: organizationMemberships.areaCode,
             jobTitle: organizationMemberships.jobTitle,
             isOrgAdmin: organizationMemberships.isOrgAdmin,
@@ -1029,7 +1007,7 @@ authRouter.get(
           email: m.email,
           cedula: m.cedula,
           sercopCertNumber: m.sercopCertNumber,
-          hasLocalPassword: Boolean(m.passwordHash),
+          hasLocalPassword: Boolean(m.hasPassword),
           areaCode: m.areaCode,
           areaLabel: AREA_LABELS[m.areaCode] || m.areaCode,
           jobTitle: m.jobTitle,
@@ -1061,7 +1039,7 @@ const createMemberSchema = z.object({
   cedula: z
     .string()
     .trim()
-    .transform((v) => normalizeDigits(v))
+    .transform((v) => v.replace(/\D/g, ''))
     .refine((v) => v === '' || /^\d{10}$/.test(v), 'La cédula debe tener 10 dígitos.')
     .optional(),
   fullName: z.string().trim().min(3, 'Ingresa el nombre del funcionario.').max(140),
@@ -1109,16 +1087,6 @@ authRouter.post(
       const input = parsed.data;
       const normalizedEmail = input.email.toLowerCase();
       const cleanedCedula = input.cedula && input.cedula.length === 10 ? input.cedula : null;
-
-      if (cleanedCedula) {
-        const cedulaCheck = inspectEcuadorIdStructure(cleanedCedula);
-        if (!cedulaCheck.validChecksum) {
-          res.status(400).json({
-            error: 'La cédula del funcionario no supera el dígito verificador ecuatoriano.',
-          });
-          return;
-        }
-      }
 
       const outcome = await db.transaction(async (tx) => {
         let [targetUser] = await tx
@@ -1319,7 +1287,7 @@ authRouter.patch(
         .where(eq(organizationMemberships.id, membershipId))
         .returning();
 
- await recordAuditEvent({
+      await recordAuditEvent({
         organizationId: orgId,
         actorUserId: dbUser.id,
         action: 'ENTITY_MEMBER_ROLE_UPDATED',

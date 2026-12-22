@@ -24,7 +24,16 @@ import { getOrCreateUser } from '../db/users.ts';
 import { isEntityPortalEnabledServer } from '../lib/config.ts';
 import { storageAdapter } from '../lib/storage-adapter.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
-import { inspectEcuadorIdStructure } from '../services/ecuador-id-lookup.ts';
+import {
+  inspectEcuadorIdStructure,
+  lookupEcuadorIdentification,
+} from '../services/ecuador-id-lookup.ts';
+import {
+  buildSriColumnsFromLookup,
+  revalidateOrganizationSriProfile,
+  serializeOrgSriProfile,
+} from '../services/sri-profile-sync.ts';
+import { syncOnboardingToVault } from '../services/vault-onboarding-sync.ts';
 import {
   assertUserCanAccessOrg,
   evaluateOnboardingForContext,
@@ -274,14 +283,19 @@ workspaceRouter.get('/bootstrap', async (req: AuthRequest, res) => {
       activeOrgId,
     });
 
-    // Cargar configuración multi-tenant si la organización activa es una Entidad
+    // Cargar configuración multi-tenant y ficha oficial SRI/RUP de la organización activa
     let tenantConfig = null;
+    let activeOrgSriProfile = null;
     if (activeOrgId) {
       const [orgRow] = await db
         .select()
         .from(organizations)
         .where(eq(organizations.id, activeOrgId))
         .limit(1);
+
+      if (orgRow) {
+        activeOrgSriProfile = serializeOrgSriProfile(orgRow);
+      }
 
       if (orgRow && orgRow.type === 'ENTITY') {
         const [existingCfg] = await db
@@ -319,6 +333,7 @@ workspaceRouter.get('/bootstrap', async (req: AuthRequest, res) => {
         activeOrgId,
         activeRoleScope: mode === 'INDIVIDUAL_SERVANT' ? activeRoleScope : null,
       },
+      activeOrgSriProfile,
       tenantConfig,
       memberships,
       clientRucs,
@@ -637,14 +652,21 @@ workspaceRouter.post('/organizations', async (req: AuthRequest, res) => {
       }
     }
 
+    // Nivel 1 (Blindaje Azul): capturar y persistir en servidor los 13 campos oficiales del SRI
+    const sriLookup = await lookupEcuadorIdentification(input.ruc).catch(() => null);
+    const sriCols = buildSriColumnsFromLookup(sriLookup);
+
     const createdOrg = await db.transaction(async (tx) => {
       const [org] = await tx
         .insert(organizations)
         .values({
           type: input.type,
-          name: input.name,
+          name: sriLookup?.foundInOfficialRegistry && sriLookup.legalName
+            ? sriLookup.legalName
+            : input.name,
           ruc: input.ruc,
           entitySizeMode: input.entitySizeMode,
+          ...sriCols,
           createdByUserId: dbUser.id,
         })
         .returning();
@@ -789,6 +811,43 @@ workspaceRouter.patch('/organizations/:id/settings', async (req: AuthRequest, re
   } catch (error) {
     console.error('Error in PATCH /api/workspace/organizations/:id/settings:', error);
     res.status(500).json({ error: 'No se pudo actualizar la configuración de la organización.' });
+  }
+});
+
+// POST /api/workspace/organizations/:id/sri-revalidate (Nivel 1: Blindaje Azul — Revalidación oficial SRI)
+workspaceRouter.post('/organizations/:id/sri-revalidate', async (req: AuthRequest, res) => {
+  try {
+    const orgId = Number(req.params['id']);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      res.status(400).json({ error: 'Identificador de organización inválido.' });
+      return;
+    }
+
+    const dbUser = await getOrCreateUser(req.user!.uid, req.user!.email, req.user!.name);
+    const access = await assertUserCanAccessOrg(dbUser.id, orgId);
+    if (!access.allowed) {
+      res.status(403).json({
+        error: 'No tienes permiso para revalidar la ficha oficial del SRI de esta organización.',
+      });
+      return;
+    }
+
+    const result = await revalidateOrganizationSriProfile({
+      organizationId: orgId,
+      actorUserId: dbUser.id,
+    });
+
+    if (!result.ok) {
+      res.status(404).json({ error: result.message });
+      return;
+    }
+
+    res.json(result);
+  } catch (error) {
+    console.error('Error in POST /api/workspace/organizations/:id/sri-revalidate:', error);
+    res.status(502).json({
+      error: 'No se pudo completar la revalidación contra el SRI en este momento.',
+    });
   }
 });
 
@@ -1101,6 +1160,23 @@ workspaceRouter.put('/onboarding/:requirementId', async (req: AuthRequest, res) 
       return docRow;
     });
 
+    // Sincronización bidireccional Onboarding → Bóveda del Proveedor (Bloque 15)
+    let syncedVaultCategory: string | null = null;
+    if (input.ownerType === 'ORGANIZATION' && input.organizationId) {
+      const syncResult = await syncOnboardingToVault({
+        organizationId: input.organizationId,
+        requirementCode: requirement.code,
+        status: savedDoc.status,
+        fileName: savedDoc.fileName,
+        storageKey: savedDoc.storageKey,
+        sha256Hash: savedDoc.sha256Hash,
+        issuedAt: savedDoc.issuedAt,
+        expiresAt: savedDoc.expiresAt,
+        metadataJson: (savedDoc.metadataJson as Record<string, unknown>) ?? {},
+      });
+      syncedVaultCategory = syncResult.syncedVaultCategory;
+    }
+
     await recordAuditEvent({
       organizationId: input.ownerType === 'ORGANIZATION' ? input.organizationId : null,
       actorUserId: dbUser.id,
@@ -1111,10 +1187,11 @@ workspaceRouter.put('/onboarding/:requirementId', async (req: AuthRequest, res) 
         requirementCode: requirement.code,
         status: savedDoc.status,
         hasFile: Boolean(savedDoc.storageKey),
+        syncedVaultCategory,
       },
     });
 
-    res.json({ document: savedDoc });
+    res.json({ document: savedDoc, syncedVaultCategory });
   } catch (error) {
     console.error('Error in PUT /api/workspace/onboarding/:requirementId:', error);
     res.status(500).json({ error: 'No se pudo guardar el documento de onboarding.' });

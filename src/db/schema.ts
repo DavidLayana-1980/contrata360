@@ -424,6 +424,48 @@ export const userSessions = pgTable(
   ],
 );
 
+export interface OrgRupProfileSnapshot {
+  rupStatus?: 'HABILITADO' | 'NO_HABILITADO' | 'PENDIENTE_VERIFICACION';
+  rupNumber?: string | null;
+  rucDetected?: string | null;
+  issuedAt?: string | null;
+  enabledCpcs?: string[];
+  sourceFileName?: string | null;
+  sourceSha256?: string | null;
+  parserSource?: 'PDF_SERCOP' | 'TEXT_PASTE' | 'MANUAL';
+  importedAt?: string | null;
+}
+
+export interface BidFieldOverrideRecord {
+  field: 'soceCode' | 'cpcCode' | 'budgetUsd' | 'procedureType' | 'entityName';
+  previousValue: string;
+  newValue: string;
+  reason: string;
+  level: 'LEVEL_2_PLIEGO';
+  actorUserId: number;
+  actorName: string;
+  overriddenAt: string;
+}
+
+export interface BidRiskOverrideRecord {
+  requirementId: string;
+  requirementCode: string;
+  vaultStatus: string;
+  reason: string;
+  level: 'LEVEL_3_HARD_LOCK';
+  actorUserId: number;
+  actorName: string;
+  overriddenAt: string;
+}
+
+export interface BidFieldLocksSnapshot {
+  frozenAt?: string | null;
+  frozenByDecision?: 'SUBMITTED' | 'AWARDED' | null;
+  frozenByUserId?: number | null;
+  overrides?: BidFieldOverrideRecord[];
+  riskOverrides?: BidRiskOverrideRecord[];
+}
+
 export const organizations = pgTable(
   'organizations',
   {
@@ -432,6 +474,30 @@ export const organizations = pgTable(
     name: text('name').notNull(),
     ruc: text('ruc').notNull(),
     entitySizeMode: entitySizeModeEnum('entity_size_mode').notNull().default('STRICT_CORPORATE'),
+    // Persistencia completa de los 13 campos oficiales del SRI (Nivel 1: Blindaje Azul)
+    sriLegalName: text('sri_legal_name'),
+    sriCommercialName: text('sri_commercial_name'),
+    sriStatus: text('sri_status'),
+    sriMainActivity: text('sri_main_activity'),
+    sriTaxpayerType: text('sri_taxpayer_type'),
+    sriRegime: text('sri_regime'),
+    sriAccountingRequired: boolean('sri_accounting_required'),
+    sriRetentionAgent: boolean('sri_retention_agent'),
+    sriSpecialTaxpayer: boolean('sri_special_taxpayer'),
+    sriPhantomTaxpayer: boolean('sri_phantom_taxpayer').notNull().default(false),
+    sriMainAddress: text('sri_main_address'),
+    sriLegalRepName: text('sri_legal_rep_name'),
+    sriLegalRepId: text('sri_legal_rep_id'),
+    sriProvinceName: text('sri_province_name'),
+    sriVerifiedAt: timestamp('sri_verified_at'),
+    // Perfil RUP extraído del Certificado PDF oficial del SERCOP
+    rupStatus: text('rup_status'),
+    rupNumber: text('rup_number'),
+    rupVerifiedAt: timestamp('rup_verified_at'),
+    rupProfileJson: jsonb('rup_profile_json')
+      .$type<OrgRupProfileSnapshot>()
+      .notNull()
+      .default({}),
     // Gobierno de Giro Específico de Negocio (GEN) — Empresas Públicas
     genEnabled: boolean('gen_enabled').notNull().default(false),
     genSercopResolution: text('gen_sercop_resolution'),
@@ -1022,6 +1088,11 @@ export const bidAnalyses = pgTable(
       .$type<Array<Record<string, unknown>>>()
       .notNull()
       .default([]),
+    // Blindaje de campos críticos (Nivel 2: overrides de pliego; Nivel 3: riesgos y congelamiento SUBMITTED/AWARDED)
+    fieldLocksJson: jsonb('field_locks_json')
+      .$type<BidFieldLocksSnapshot>()
+      .notNull()
+      .default({}),
     createdByUserId: integer('created_by_user_id').references(() => users.id),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),

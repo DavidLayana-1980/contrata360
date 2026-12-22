@@ -1,3 +1,5 @@
+import type { OrganizationSriProfileDto } from './workspace.ts';
+
 export interface SupplierVaultItemDto {
   id: number;
   supplierOrgId: number;
@@ -23,6 +25,7 @@ export interface SupplierVaultItemDto {
 
 export interface SupplierVaultResponse {
   organization: { id: number; name: string; ruc: string; type: string } | null;
+  sriProfile?: OrganizationSriProfileDto | null;
   items: SupplierVaultItemDto[];
   rupEnabledCpcs: string[];
   summary: {
@@ -32,6 +35,18 @@ export interface SupplierVaultResponse {
     expired: number;
     rupEnabledCpcsCount: number;
   };
+}
+
+export interface ParsedRupCertificateDto {
+  rucDetected: string | null;
+  rupStatus: 'HABILITADO' | 'NO_HABILITADO' | 'PENDIENTE_VERIFICACION';
+  rupNumber: string | null;
+  issuedAt: string | null;
+  enabledCpcs: string[];
+  rawTextLength: number;
+  rawPreview: string;
+  parserSource: 'PDF_SERCOP' | 'TEXT_PASTE';
+  warnings: string[];
 }
 
 export interface BidRequirementItemDto {
@@ -71,6 +86,36 @@ export interface GeneratedSoceQuestionDto {
   legalBasis: string;
 }
 
+export interface BidFieldOverrideRecordDto {
+  field: 'soceCode' | 'cpcCode' | 'budgetUsd' | 'procedureType' | 'entityName';
+  previousValue: string;
+  newValue: string;
+  reason: string;
+  level: 'LEVEL_2_PLIEGO';
+  actorUserId: number;
+  actorName: string;
+  overriddenAt: string;
+}
+
+export interface BidRiskOverrideRecordDto {
+  requirementId: string;
+  requirementCode: string;
+  vaultStatus: string;
+  reason: string;
+  level: 'LEVEL_3_HARD_LOCK';
+  actorUserId: number;
+  actorName: string;
+  overriddenAt: string;
+}
+
+export interface BidFieldLocksDto {
+  frozenAt?: string | null;
+  frozenByDecision?: 'SUBMITTED' | 'AWARDED' | null;
+  frozenByUserId?: number | null;
+  overrides?: BidFieldOverrideRecordDto[];
+  riskOverrides?: BidRiskOverrideRecordDto[];
+}
+
 export interface BidAnalysisDto {
   id: number;
   supplierOrgId: number;
@@ -86,6 +131,7 @@ export interface BidAnalysisDto {
   evaluationParams: BidEvaluationParamDto[];
   riskAlerts: BidRiskAlertDto[];
   generatedQuestions: GeneratedSoceQuestionDto[];
+  fieldLocks?: BidFieldLocksDto;
   createdAt: string;
   updatedAt: string;
 }

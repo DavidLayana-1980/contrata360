@@ -8,17 +8,25 @@ import {
   Copy,
   Download,
   FileSearch,
+  FileText,
   FileUp,
   FolderLock,
   Loader2,
+  Lock,
   Plus,
+  RefreshCw,
+  ShieldAlert,
   Trash2,
+  Unlock,
+  X,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import type { WorkspaceBootstrap } from '../types/workspace.ts';
 import {
   VAULT_CATEGORIES,
   type BidAnalysisDto,
+  type BidRequirementItemDto,
+  type ParsedRupCertificateDto,
   type SupplierVaultItemDto,
   type SupplierVaultResponse,
 } from '../types/block5.ts';
@@ -150,6 +158,35 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
   const [vaultFileBase64, setVaultFileBase64] = useState<string | undefined>(undefined);
   const [savingVault, setSavingVault] = useState(false);
 
+  // Nivel 1 (Blindaje Azul): revalidación SRI directa desde Bóveda
+  const [revalidatingSri, setRevalidatingSri] = useState(false);
+
+  // Importador Automático de Certificado RUP (PDF SERCOP o texto)
+  const [rupFileName, setRupFileName] = useState('');
+  const [rupPdfBase64, setRupPdfBase64] = useState<string | undefined>(undefined);
+  const [rupPastedText, setRupPastedText] = useState('');
+  const [rupManualCpcs, setRupManualCpcs] = useState('');
+  const [rupPreview, setRupPreview] = useState<ParsedRupCertificateDto | null>(null);
+  const [parsingRup, setParsingRup] = useState(false);
+  const [importingRup, setImportingRup] = useState(false);
+
+  // Nivel 2 (Blindaje Dorado): edición auditada de campos críticos del pliego
+  const [showOverridePanel, setShowOverridePanel] = useState(false);
+  const [ovSoceCode, setOvSoceCode] = useState('');
+  const [ovEntityName, setOvEntityName] = useState('');
+  const [ovProcedureType, setOvProcedureType] = useState('SUBASTA_INVERSA');
+  const [ovCpcCode, setOvCpcCode] = useState('');
+  const [ovBudgetUsd, setOvBudgetUsd] = useState('');
+  const [ovReason, setOvReason] = useState('');
+  const [ovConfirmed, setOvConfirmed] = useState(false);
+  const [savingOverride, setSavingOverride] = useState(false);
+
+  // Nivel 3 (Blindaje Rojo): confirmación reforzada de riesgo descalificante en checklist
+  const [pendingRiskReq, setPendingRiskReq] = useState<BidRequirementItemDto | null>(null);
+  const [riskOverrideReason, setRiskOverrideReason] = useState('');
+  const [riskOverrideAccepted, setRiskOverrideAccepted] = useState(false);
+  const [savingRiskOverride, setSavingRiskOverride] = useState(false);
+
   const loadAll = useCallback(async () => {
     if (!activeOrgId) return;
     setLoading(true);
@@ -187,6 +224,17 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
   useEffect(() => {
     if (selectedBid) {
       setDecisionNote(selectedBid.goNoGoReason ?? '');
+      setShowOverridePanel(false);
+      setOvSoceCode(selectedBid.soceCode);
+      setOvEntityName(selectedBid.entityName);
+      setOvProcedureType(selectedBid.procedureType);
+      setOvCpcCode(selectedBid.cpcCode);
+      setOvBudgetUsd(String(selectedBid.budgetUsd));
+      setOvReason('');
+      setOvConfirmed(false);
+      setPendingRiskReq(null);
+      setRiskOverrideReason('');
+      setRiskOverrideAccepted(false);
     }
   }, [selectedBid]);
 
@@ -331,12 +379,39 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
     }
   };
 
-  const handleToggleChecklistItem = async (bidId: number, reqId: string) => {
+  const isSelectedBidFrozen = Boolean(
+    selectedBid &&
+      (selectedBid.decision === 'SUBMITTED' ||
+        selectedBid.decision === 'AWARDED' ||
+        selectedBid.fieldLocks?.frozenAt),
+  );
+
+  const handleToggleChecklistItem = async (bidId: number, req: BidRequirementItemDto) => {
     setBannerError(null);
+    if (isSelectedBidFrozen) {
+      setBannerError(
+        'Expediente congelado (Blindaje Rojo Nivel 3): la oferta ya fue presentada o adjudicada y no admite cambios en el checklist.',
+      );
+      return;
+    }
+
+    const isHighRiskUnchecked =
+      !req.checked &&
+      (req.vaultStatus === 'CPC_MISMATCH' ||
+        req.vaultStatus === 'EXPIRED' ||
+        (req.code === 'HAB-01' && req.vaultStatus !== 'READY'));
+
+    if (isHighRiskUnchecked) {
+      setPendingRiskReq(req);
+      setRiskOverrideReason('');
+      setRiskOverrideAccepted(false);
+      return;
+    }
+
     try {
       const res = await authFetch(`/api/supplier/bids/${bidId}`, {
         method: 'PATCH',
-        body: JSON.stringify({ toggleRequirementId: reqId }),
+        body: JSON.stringify({ toggleRequirementId: req.id }),
       });
       const payload = (await res.json()) as { bid?: BidAnalysisDto; error?: string };
       if (!res.ok) throw new Error(payload.error || 'No se pudo actualizar el requisito.');
@@ -345,6 +420,80 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
       }
     } catch (err: unknown) {
       setBannerError(err instanceof Error ? err.message : 'Error actualizando checklist.');
+    }
+  };
+
+  const handleConfirmRiskOverride = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedBid || !pendingRiskReq) return;
+    setSavingRiskOverride(true);
+    setBannerError(null);
+    setBannerSuccess(null);
+    try {
+      const res = await authFetch(`/api/supplier/bids/${selectedBid.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          toggleRequirementId: pendingRiskReq.id,
+          riskOverrideConfirmed: riskOverrideAccepted,
+          overrideReason: riskOverrideReason.trim(),
+        }),
+      });
+      const payload = (await res.json()) as { bid?: BidAnalysisDto; error?: string };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo registrar la excepción.');
+      if (payload.bid) {
+        setBids((prev) => prev.map((b) => (b.id === selectedBid.id ? payload.bid! : b)));
+      }
+      setBannerSuccess(
+        `Excepción Nivel 3 registrada en auditoría para ${pendingRiskReq.code}. Recuerda regularizar tu RUP/Bóveda antes de subir al SOCE.`,
+      );
+      setPendingRiskReq(null);
+      setRiskOverrideReason('');
+      setRiskOverrideAccepted(false);
+    } catch (err: unknown) {
+      setBannerError(err instanceof Error ? err.message : 'Error registrando excepción crítica.');
+    } finally {
+      setSavingRiskOverride(false);
+    }
+  };
+
+  const handleSaveLevel2Override = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedBid) return;
+    setSavingOverride(true);
+    setBannerError(null);
+    setBannerSuccess(null);
+    try {
+      const res = await authFetch(`/api/supplier/bids/${selectedBid.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          overrideConfirmed: ovConfirmed,
+          overrideReason: ovReason.trim(),
+          overrideFields: {
+            soceCode: ovSoceCode.trim(),
+            entityName: ovEntityName.trim(),
+            procedureType: ovProcedureType,
+            cpcCode: ovCpcCode.replace(/\D/g, ''),
+            budgetUsd: Number(ovBudgetUsd),
+          },
+        }),
+      });
+      const payload = (await res.json()) as { bid?: BidAnalysisDto; error?: string };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo actualizar los parámetros del pliego.');
+      if (payload.bid) {
+        setBids((prev) => prev.map((b) => (b.id === selectedBid.id ? payload.bid! : b)));
+      }
+      setShowOverridePanel(false);
+      setOvReason('');
+      setOvConfirmed(false);
+      setBannerSuccess(
+        'Parámetros críticos del pliego actualizados con trazabilidad Nivel 2 y cruce RUP/DE 461 recalculado.',
+      );
+    } catch (err: unknown) {
+      setBannerError(
+        err instanceof Error ? err.message : 'Error actualizando parámetros protegidos.',
+      );
+    } finally {
+      setSavingOverride(false);
     }
   };
 
@@ -363,11 +512,140 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
       if (payload.bid) {
         setBids((prev) => prev.map((b) => (b.id === selectedBid.id ? payload.bid! : b)));
       }
-      setBannerSuccess('Decisión de participación registrada con trazabilidad.');
+      setBannerSuccess(
+        decision === 'SUBMITTED' || decision === 'AWARDED'
+          ? 'Decisión registrada y expediente congelado (Blindaje Rojo Nivel 3) para integridad de auditoría.'
+          : 'Decisión de participación registrada con trazabilidad.',
+      );
     } catch (err: unknown) {
       setBannerError(err instanceof Error ? err.message : 'Error guardando decisión.');
     } finally {
       setSavingDecision(false);
+    }
+  };
+
+  const handleRevalidateSriFromVault = async () => {
+    if (!activeOrgId) return;
+    setRevalidatingSri(true);
+    setBannerError(null);
+    setBannerSuccess(null);
+    try {
+      const res = await authFetch(`/api/workspace/organizations/${activeOrgId}/sri-revalidate`, {
+        method: 'POST',
+      });
+      const payload = (await res.json()) as { message?: string; error?: string };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo revalidar con el SRI.');
+      setBannerSuccess(payload.message || 'Ficha oficial del SRI revalidada.');
+      await loadAll();
+    } catch (err: unknown) {
+      setBannerError(err instanceof Error ? err.message : 'Error revalidando RUC en el SRI.');
+    } finally {
+      setRevalidatingSri(false);
+    }
+  };
+
+  const runRupPreview = async (params: {
+    pdfBase64?: string;
+    fileName?: string;
+    pastedText?: string;
+  }) => {
+    if (!activeOrgId) return;
+    setParsingRup(true);
+    setBannerError(null);
+    try {
+      const manual = rupManualCpcs
+        .split(/[\s,;]+/)
+        .map((c) => c.replace(/\D/g, ''))
+        .filter((c) => c.length >= 5 && c.length <= 9);
+      const res = await authFetch('/api/supplier/rup/import-pdf', {
+        method: 'POST',
+        body: JSON.stringify({
+          organizationId: activeOrgId,
+          fileName: params.fileName,
+          pdfBase64: params.pdfBase64,
+          pastedText: params.pastedText,
+          manualCpcs: manual,
+          dryRun: true,
+        }),
+      });
+      const payload = (await res.json()) as {
+        parsed?: ParsedRupCertificateDto;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo analizar el Certificado RUP.');
+      setRupPreview(payload.parsed ?? null);
+    } catch (err: unknown) {
+      setRupPreview(null);
+      setBannerError(err instanceof Error ? err.message : 'Error leyendo el Certificado RUP.');
+    } finally {
+      setParsingRup(false);
+    }
+  };
+
+  const handleRupPdfChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.pdf')) {
+      setBannerError('Sube el Certificado RUP descargado desde el SERCOP en formato PDF (.pdf).');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setBannerError('El archivo PDF del Certificado RUP excede el máximo permitido de 5 MB.');
+      return;
+    }
+    try {
+      const base64 = await readFileAsBase64(file);
+      setRupFileName(file.name);
+      setRupPdfBase64(base64);
+      await runRupPreview({ pdfBase64: base64, fileName: file.name, pastedText: rupPastedText });
+    } catch (err: unknown) {
+      setBannerError(err instanceof Error ? err.message : 'Error cargando PDF del RUP.');
+    }
+  };
+
+  const handleConfirmImportRup = async () => {
+    if (!activeOrgId || (!rupPdfBase64 && rupPastedText.trim().length < 10)) return;
+    setImportingRup(true);
+    setBannerError(null);
+    setBannerSuccess(null);
+    try {
+      const manual = rupManualCpcs
+        .split(/[\s,;]+/)
+        .map((c) => c.replace(/\D/g, ''))
+        .filter((c) => c.length >= 5 && c.length <= 9);
+
+      const res = await authFetch('/api/supplier/rup/import-pdf', {
+        method: 'POST',
+        body: JSON.stringify({
+          organizationId: activeOrgId,
+          fileName: rupFileName || undefined,
+          pdfBase64: rupPdfBase64,
+          pastedText: rupPastedText || undefined,
+          manualCpcs: manual,
+          dryRun: false,
+        }),
+      });
+      const payload = (await res.json()) as {
+        parsed?: ParsedRupCertificateDto;
+        rupEnabledCpcs?: string[];
+        syncedRequirementCodes?: string[];
+        error?: string;
+      };
+      if (!res.ok) throw new Error(payload.error || 'No se pudo importar el Certificado RUP.');
+
+      setBannerSuccess(
+        `Certificado RUP importado (${payload.rupEnabledCpcs?.length ?? 0} CPCs habilitados) y sincronizado automáticamente con Onboarding Documental.`,
+      );
+      setRupFileName('');
+      setRupPdfBase64(undefined);
+      setRupPastedText('');
+      setRupManualCpcs('');
+      setRupPreview(null);
+      await loadAll();
+    } catch (err: unknown) {
+      setBannerError(err instanceof Error ? err.message : 'Error importando Certificado RUP.');
+    } finally {
+      setImportingRup(false);
     }
   };
 
@@ -868,6 +1146,29 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
               {/* Detalle completo del análisis seleccionado */}
               {selectedBid && (
                 <div className="space-y-6 lg:col-span-8">
+                  {isSelectedBidFrozen && (
+                    <div className="flex items-start gap-3 rounded-lg border border-ec-red-200 bg-ec-red-50 px-5 py-3.5 text-xs text-ec-red-700">
+                      <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+                      <div>
+                        <p className="font-semibold">
+                          Expediente congelado (Blindaje Rojo Nivel 3 —{' '}
+                          {selectedBid.decision === 'AWARDED'
+                            ? 'Oferta adjudicada'
+                            : 'Oferta presentada'}
+                          )
+                        </p>
+                        <p className="mt-0.5 text-ec-red-700/90">
+                          Los parámetros normativos del pliego y el checklist habilitante están
+                          sellados para preservar la trazabilidad de auditoría
+                          {selectedBid.fieldLocks?.frozenAt
+                            ? ` desde el ${new Date(selectedBid.fieldLocks.frozenAt).toLocaleString('es-EC')}`
+                            : ''}
+                          .
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="rounded-lg border border-slate-200 bg-white p-5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
@@ -885,15 +1186,186 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                           · Checklist {readyCheckCount}/{selectedBid.requirementsMatrix.length}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleDownloadQuestionsDocx(selectedBid)}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Descargar preguntas (.docx)
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isSelectedBidFrozen}
+                          onClick={() => setShowOverridePanel((v) => !v)}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-ec-gold-500/70 bg-amber-50/80 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-45 whitespace-nowrap"
+                        >
+                          <Unlock className="h-3.5 w-3.5" />
+                          {showOverridePanel
+                            ? 'Cerrar edición Nivel 2'
+                            : 'Editar parámetros (Nivel 2)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadQuestionsDocx(selectedBid)}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          Descargar preguntas (.docx)
+                        </button>
+                      </div>
                     </div>
+
+                    {/* Panel Nivel 2 (Blindaje Dorado): edición auditada de parámetros críticos */}
+                    {showOverridePanel && !isSelectedBidFrozen && (
+                      <form
+                        onSubmit={(e) => void handleSaveLevel2Override(e)}
+                        className="mt-4 space-y-3 rounded-lg border border-ec-gold-500/70 bg-amber-50/50 p-4"
+                      >
+                        <div className="flex items-start gap-2">
+                          <Lock className="mt-0.5 h-4 w-4 shrink-0 text-ec-gold-600" />
+                          <div>
+                            <p className="text-xs font-semibold text-amber-950">
+                              Blindaje Dorado Nivel 2 — Edición auditada de parámetros del pliego
+                            </p>
+                            <p className="mt-0.5 text-[11px] text-amber-900/90">
+                              Modificar código SOCE, CPC, presupuesto o procedimiento recalculará
+                              automáticamente el cruce RUP, la retención 0,4 % (DE 461) y dejará
+                              registro en la bitácora de auditoría.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700">
+                              Código SOCE
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={ovSoceCode}
+                              onChange={(e) => setOvSoceCode(e.target.value)}
+                              className="mt-1 min-h-[38px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700">
+                              CPC Nivel 9
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={ovCpcCode}
+                              onChange={(e) => setOvCpcCode(e.target.value.replace(/\D/g, ''))}
+                              className="mt-1 min-h-[38px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700">
+                              Presupuesto sin IVA (USD)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="1"
+                              required
+                              value={ovBudgetUsd}
+                              onChange={(e) => setOvBudgetUsd(e.target.value)}
+                              className="mt-1 min-h-[38px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-700">
+                              Procedimiento
+                            </label>
+                            <select
+                              value={ovProcedureType}
+                              onChange={(e) => setOvProcedureType(e.target.value)}
+                              className="mt-1 min-h-[38px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                            >
+                              <option value="SUBASTA_INVERSA">Subasta Inversa Electrónica</option>
+                              <option value="LICITACION">Licitación</option>
+                              <option value="INFIMA_CUANTIA">Ínfima Cuantía</option>
+                              <option value="CONCURSO_CONSULTORIA">Concurso de Consultoría</option>
+                              <option value="CATALOGO_ELECTRONICO">Catálogo Electrónico</option>
+                              <option value="GIRO_ESPECIFICO_NEGOCIO">Giro Específico de Negocio</option>
+                              <option value="REGIMEN_ESPECIAL">Régimen Especial</option>
+                            </select>
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-semibold text-slate-700">
+                              Entidad contratante
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={ovEntityName}
+                              onChange={(e) => setOvEntityName(e.target.value)}
+                              className="mt-1 min-h-[38px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700">
+                            Motivo auditado de la modificación (mínimo 10 caracteres)
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            minLength={10}
+                            value={ovReason}
+                            onChange={(e) => setOvReason(e.target.value)}
+                            placeholder="Ej. Corrección por alcance publicado en acta de preguntas y aclaraciones SOCE."
+                            className="mt-1 min-h-[38px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                          />
+                        </div>
+
+                        <label className="flex items-start gap-2 text-xs text-amber-950">
+                          <input
+                            type="checkbox"
+                            checked={ovConfirmed}
+                            onChange={(e) => setOvConfirmed(e.target.checked)}
+                            className="mt-0.5 h-4 w-4 rounded border-amber-500"
+                          />
+                          <span>
+                            Confirmo la modificación de campos protegidos y asumo el recálculo
+                            normativo del expediente.
+                          </span>
+                        </label>
+
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowOverridePanel(false)}
+                            className="rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingOverride || !ovConfirmed || ovReason.trim().length < 10}
+                            className="rounded-md bg-ec-blue-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-ec-blue-700 disabled:opacity-50"
+                          >
+                            {savingOverride ? 'Recalculando…' : 'Aplicar cambio auditado'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {/* Historial de modificaciones Nivel 2 si existen */}
+                    {selectedBid.fieldLocks?.overrides &&
+                      selectedBid.fieldLocks.overrides.length > 0 && (
+                        <div className="mt-3 rounded-md border border-amber-200 bg-amber-50/40 px-3.5 py-2.5 text-[11px] text-amber-950">
+                          <p className="font-semibold">
+                            Historial de modificaciones protegidas Nivel 2 (
+                            {selectedBid.fieldLocks.overrides.length})
+                          </p>
+                          <ul className="mt-1 space-y-1">
+                            {selectedBid.fieldLocks.overrides.slice(-3).map((ov, i) => (
+                              <li key={`${ov.overriddenAt}-${ov.field}-${i}`}>
+                                <span className="font-mono font-semibold">{ov.field}</span>:{' '}
+                                {ov.previousValue} → {ov.newValue} · &ldquo;{ov.reason}&rdquo; (
+                                {ov.actorName})
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
 
                     {/* Decisión Go / No-Go */}
                     <div className="mt-4 border-t border-slate-200 pt-4">
@@ -912,24 +1384,28 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                           [
                             { value: 'GO', label: 'Aprobar oferta (Go)' },
                             { value: 'NO_GO', label: 'Descartar (No-Go)' },
-                            { value: 'SUBMITTED', label: 'Oferta presentada' },
+                            { value: 'SUBMITTED', label: 'Oferta presentada (Congelar)' },
                             { value: 'AWARDED', label: 'Adjudicada' },
                           ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            disabled={savingDecision}
-                            onClick={() => void handleUpdateDecision(opt.value)}
-                            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                              selectedBid.decision === opt.value
-                                ? 'bg-slate-900 text-white'
-                                : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
+                        ).map((opt) => {
+                          const disabledByFreeze =
+                            isSelectedBidFrozen && (opt.value === 'GO' || opt.value === 'NO_GO');
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              disabled={savingDecision || disabledByFreeze}
+                              onClick={() => void handleUpdateDecision(opt.value)}
+                              className={`min-h-[38px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-45 ${
+                                selectedBid.decision === opt.value
+                                  ? 'bg-ec-blue-900 text-white'
+                                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   </div>
@@ -978,32 +1454,71 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                       </h4>
                     </div>
                     <div className="divide-y divide-slate-200">
-                      {selectedBid.requirementsMatrix.map((req) => (
-                        <label
-                          key={req.id}
-                          className="flex cursor-pointer items-start justify-between gap-4 px-5 py-3 hover:bg-slate-50"
-                        >
-                          <div className="flex items-start gap-3">
-                            <input
-                              type="checkbox"
-                              checked={req.checked}
-                              onChange={() => void handleToggleChecklistItem(selectedBid.id, req.id)}
-                              className="mt-1"
-                            />
-                            <div>
-                              <p className="text-sm font-medium text-slate-900">
-                                <span className="font-mono text-xs text-slate-500">{req.code}</span> ·{' '}
-                                {req.title}
-                              </p>
-                              <p className="mt-0.5 text-xs text-slate-600">{req.detail}</p>
+                      {selectedBid.requirementsMatrix.map((req) => {
+                        const isRiskProtected =
+                          !req.checked &&
+                          (req.vaultStatus === 'CPC_MISMATCH' ||
+                            req.vaultStatus === 'EXPIRED' ||
+                            (req.code === 'HAB-01' && req.vaultStatus !== 'READY'));
+                        return (
+                          <label
+                            key={req.id}
+                            className={`flex items-start justify-between gap-4 px-5 py-3 ${
+                              isSelectedBidFrozen
+                                ? 'cursor-not-allowed opacity-75'
+                                : 'cursor-pointer hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="flex items-start gap-3">
+                              <input
+                                type="checkbox"
+                                checked={req.checked}
+                                disabled={isSelectedBidFrozen}
+                                onChange={() => void handleToggleChecklistItem(selectedBid.id, req)}
+                                className="mt-1"
+                              />
+                              <div>
+                                <p className="text-sm font-medium text-slate-900">
+                                  <span className="font-mono text-xs text-slate-500">
+                                    {req.code}
+                                  </span>{' '}
+                                  · {req.title}
+                                  {isRiskProtected && (
+                                    <span className="ml-2 inline-flex items-center gap-1 text-[11px] font-semibold text-ec-red-700">
+                                      <ShieldAlert className="h-3 w-3" />
+                                      Bloqueo Nivel 3
+                                    </span>
+                                  )}
+                                </p>
+                                <p className="mt-0.5 text-xs text-slate-600">{req.detail}</p>
+                              </div>
                             </div>
-                          </div>
-                          <div className="shrink-0 text-right">
-                            {renderRequirementStatus(req.vaultStatus)}
-                          </div>
-                        </label>
-                      ))}
+                            <div className="shrink-0 text-right">
+                              {renderRequirementStatus(req.vaultStatus)}
+                            </div>
+                          </label>
+                        );
+                      })}
                     </div>
+                    {selectedBid.fieldLocks?.riskOverrides &&
+                      selectedBid.fieldLocks.riskOverrides.length > 0 && (
+                        <div className="border-t border-ec-red-200 bg-ec-red-50/70 px-5 py-3 text-[11px] text-ec-red-700">
+                          <p className="font-semibold">
+                            Excepciones de riesgo Nivel 3 registradas (
+                            {selectedBid.fieldLocks.riskOverrides.length})
+                          </p>
+                          <ul className="mt-1 space-y-1">
+                            {selectedBid.fieldLocks.riskOverrides.map((ro, idx) => (
+                              <li key={`${ro.overriddenAt}-${ro.requirementCode}-${idx}`}>
+                                <span className="font-mono font-semibold">
+                                  {ro.requirementCode}
+                                </span>{' '}
+                                ({ro.vaultStatus}): &ldquo;{ro.reason}&rdquo; — {ro.actorName}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                   </div>
 
                   {/* Parámetros de evaluación */}
@@ -1073,7 +1588,219 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
       {/* TAB 2: BÓVEDA HABILITANTE Y CPCS DEL RUP                          */}
       {/* ================================================================= */}
       {tab === 'vault' && (
-        <div className="grid gap-6 lg:grid-cols-12">
+        <div className="space-y-6">
+          {/* Franja Nivel 1 (Blindaje Azul): Resumen SRI verificado */}
+          <div className="rounded-lg border border-ec-blue-200 bg-ec-blue-50/70 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-ec-blue-950">
+                  <Lock className="h-3.5 w-3.5 text-ec-blue-800" />
+                  Perfil SRI Blindado Nivel 1 · {vault?.organization?.name || 'Empresa activa'} (RUC{' '}
+                  <span className="font-mono tabular-nums">{vault?.organization?.ruc || '—'}</span>)
+                </p>
+                <p className="mt-1 text-xs text-slate-700">
+                  Estado SRI:{' '}
+                  <strong
+                    className={
+                      vault?.sriProfile?.sriStatus?.toUpperCase() === 'ACTIVO'
+                        ? 'text-emerald-700'
+                        : 'text-ec-red-700'
+                    }
+                  >
+                    {vault?.sriProfile?.sriStatus || 'Sin revalidar'}
+                  </strong>
+                  {' · '}Actividad principal:{' '}
+                  <span>{vault?.sriProfile?.sriMainActivity || 'Pulsa Revalidar SRI'}</span>
+                  {' · '}RUP:{' '}
+                  <strong>{vault?.sriProfile?.rupStatus || 'Pendiente importar PDF'}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={revalidatingSri}
+                onClick={() => void handleRevalidateSriFromVault()}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-ec-blue-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-ec-blue-700 disabled:opacity-50"
+              >
+                {revalidatingSri ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                {revalidatingSri ? 'Consultando SRI…' : 'Revalidar SRI'}
+              </button>
+            </div>
+          </div>
+
+          {/* Importador Automático de Certificado RUP (PDF oficial SERCOP) */}
+          <div className="rounded-lg border border-slate-200 bg-white p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-sm font-semibold text-ec-blue-950">
+                  <FileText className="h-4 w-4 text-ec-blue-800" />
+                  Importador automático de Certificado RUP (PDF SERCOP)
+                </h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Sube el PDF descargado del portal del SERCOP (o pega su texto) para extraer
+                  automáticamente tu estado RUP, fecha de emisión y todos los códigos CPC Nivel 5/9.
+                  Se sincroniza de inmediato con Onboarding Documental y la Mesa de Pliegos.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-4 lg:grid-cols-12">
+              <div className="space-y-3 lg:col-span-5">
+                <label className="flex min-h-[82px] cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-ec-blue-200 bg-ec-blue-50/60 px-3 py-4 text-xs font-medium text-ec-blue-900 hover:bg-ec-blue-100/70">
+                  {parsingRup ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-ec-blue-700" />
+                  ) : (
+                    <FileUp className="h-4 w-4 text-ec-blue-700" />
+                  )}
+                  <span className="truncate">
+                    {parsingRup
+                      ? 'Extrayendo CPCs y estado RUP…'
+                      : rupFileName || 'Seleccionar Certificado RUP (.pdf · máx. 5 MB)'}
+                  </span>
+                  <input
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    onChange={(e) => void handleRupPdfChange(e)}
+                    className="hidden"
+                  />
+                </label>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-700">
+                    O pega el texto / tabla de CPCs del Certificado RUP (opcional)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={rupPastedText}
+                    onChange={(e) => setRupPastedText(e.target.value)}
+                    placeholder="Ej. RUC: 1791234567001 · Estado: HABILITADO · CPC 452300011 Equipos de cómputo · CPC 831410011 Consultoría informática…"
+                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs focus:border-ec-blue-700 focus:outline-none"
+                  />
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={parsingRup || (!rupPdfBase64 && rupPastedText.trim().length < 10)}
+                      onClick={() =>
+                        void runRupPreview({
+                          pdfBase64: rupPdfBase64,
+                          fileName: rupFileName || undefined,
+                          pastedText: rupPastedText,
+                        })
+                      }
+                      className="min-h-[38px] rounded-md border border-ec-blue-700/40 bg-white px-3 py-1.5 text-xs font-semibold text-ec-blue-900 hover:bg-ec-blue-50 disabled:opacity-45"
+                    >
+                      Previsualizar extracción
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-3 rounded-md border border-slate-200 bg-slate-50/70 p-4 lg:col-span-7">
+                {!rupPreview ? (
+                  <p className="text-xs text-slate-600">
+                    Sube tu Certificado RUP en PDF o pega el texto del SOCE y pulsa{' '}
+                    <strong>Previsualizar extracción</strong> para revisar el RUC, estado RUP y los
+                    códigos CPC detectados antes de guardarlos en la Bóveda.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-500">RUC detectado</p>
+                        <p className="font-mono text-xs font-semibold text-ec-ink tabular-nums">
+                          {rupPreview.rucDetected || 'No detectado'}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-500">Estado RUP</p>
+                        <p
+                          className={`text-xs font-semibold ${
+                            rupPreview.rupStatus === 'HABILITADO'
+                              ? 'text-emerald-700'
+                              : rupPreview.rupStatus === 'NO_HABILITADO'
+                                ? 'text-ec-red-700'
+                                : 'text-amber-700'
+                          }`}
+                        >
+                          {rupPreview.rupStatus}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-500">
+                          Emisión / N.° Cert.
+                        </p>
+                        <p className="font-mono text-xs text-slate-800 tabular-nums">
+                          {rupPreview.issuedAt || 'Hoy'}
+                          {rupPreview.rupNumber ? ` · ${rupPreview.rupNumber}` : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    {rupPreview.warnings.length > 0 && (
+                      <div className="space-y-1 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                        {rupPreview.warnings.map((w, idx) => (
+                          <p key={idx}>{w}</p>
+                        ))}
+                      </div>
+                    )}
+
+                    <div>
+                      <p className="text-[11px] font-semibold text-slate-700">
+                        CPCs detectados automáticamente ({rupPreview.enabledCpcs.length})
+                      </p>
+                      <p className="mt-1 font-mono text-xs text-ec-blue-900 tabular-nums">
+                        {rupPreview.enabledCpcs.length > 0
+                          ? rupPreview.enabledCpcs.join(' · ')
+                          : 'Ninguno detectado automáticamente.'}
+                      </p>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-slate-700">
+                        Agregar CPCs adicionales si tu PDF está escaneado (separados por coma)
+                      </label>
+                      <input
+                        type="text"
+                        value={rupManualCpcs}
+                        onChange={(e) => setRupManualCpcs(e.target.value)}
+                        placeholder="Ej. 452300011, 831410011"
+                        className="mt-1 min-h-[38px] w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs tabular-nums"
+                      />
+                    </div>
+
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRupPreview(null);
+                          setRupFileName('');
+                          setRupPdfBase64(undefined);
+                        }}
+                        className="min-h-[38px] rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+                      >
+                        Descartar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={importingRup}
+                        onClick={() => void handleConfirmImportRup()}
+                        className="min-h-[38px] rounded-md bg-ec-blue-900 px-4 py-1.5 text-xs font-semibold text-white hover:bg-ec-blue-700 disabled:opacity-50"
+                      >
+                        {importingRup
+                          ? 'Importando y sincronizando…'
+                          : 'Confirmar e importar RUP a Bóveda y Onboarding'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid gap-6 lg:grid-cols-12">
           <div className="space-y-4 lg:col-span-7">
             <div className="rounded-lg border border-slate-200 bg-white p-4">
               <p className="text-xs font-semibold text-slate-900">
@@ -1085,9 +1812,9 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
                 </p>
               ) : (
                 <p className="mt-1 text-xs text-amber-700">
-                  Aún no registras los códigos CPC de tu RUP. Registra un documento categoría RUP en
-                  el formulario derecho para que Contrata 360 valide compatibilidad automática en cada
-                  pliego.
+                  Aún no registras los códigos CPC de tu RUP. Usa el importador de PDF superior o
+                  registra un documento categoría RUP en el formulario derecho para validar
+                  compatibilidad automática en cada pliego.
                 </p>
               )}
             </div>
@@ -1253,6 +1980,92 @@ export function SupplierWorkspacePanel({ data }: SupplierWorkspacePanelProps) {
               >
                 {savingVault ? 'Guardando en bóveda…' : 'Guardar documento en bóveda'}
               </button>
+            </form>
+          </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Nivel 3 (Blindaje Rojo): confirmación reforzada ante riesgo descalificante */}
+      {pendingRiskReq && selectedBid && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-lg rounded-lg border border-ec-red-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-ec-red-700" />
+                <div>
+                  <p className="text-xs font-semibold text-ec-red-700">
+                    Blindaje Rojo Nivel 3 — Riesgo de descalificación inmediata
+                  </p>
+                  <h3 className="mt-0.5 text-base font-bold text-slate-900">
+                    {pendingRiskReq.code} · {pendingRiskReq.title}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingRiskReq(null)}
+                aria-label="Cerrar alerta"
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-md border border-ec-red-200 bg-ec-red-50 px-3.5 py-2.5 text-xs text-ec-red-700">
+              <p className="font-semibold">Estado detectado: {pendingRiskReq.vaultStatus}</p>
+              <p className="mt-1">{pendingRiskReq.detail}</p>
+            </div>
+
+            <form onSubmit={(e) => void handleConfirmRiskOverride(e)} className="mt-4 space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700">
+                  Justificación obligatoria para auditoría (mínimo 15 caracteres)
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={15}
+                  value={riskOverrideReason}
+                  onChange={(e) => setRiskOverrideReason(e.target.value)}
+                  placeholder="Ej. Trámite de habilitación de CPC en curso en SOCE con ticket #2026-4418 antes del cierre de ofertas."
+                  className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-ec-red-700 focus:outline-none"
+                />
+              </div>
+
+              <label className="flex items-start gap-2 text-xs text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={riskOverrideAccepted}
+                  onChange={(e) => setRiskOverrideAccepted(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-ec-red-700"
+                />
+                <span>
+                  Asumo bajo mi responsabilidad marcar este requisito pese a la alerta crítica de
+                  descalificación en el SOCE y autorizo el registro en la bitácora de auditoría.
+                </span>
+              </label>
+
+              <div className="flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setPendingRiskReq(null)}
+                  className="min-h-[40px] rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancelar (recomendado)
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    savingRiskOverride ||
+                    !riskOverrideAccepted ||
+                    riskOverrideReason.trim().length < 15
+                  }
+                  className="min-h-[40px] rounded-md bg-ec-red-700 px-4 py-2 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+                >
+                  {savingRiskOverride ? 'Registrando excepción…' : 'Confirmar excepción Nivel 3'}
+                </button>
+              </div>
             </form>
           </div>
         </div>
