@@ -26,6 +26,9 @@ import { contractsRouter } from './src/routes/contracts.ts';
 import { planningRouter } from './src/routes/planning.ts';
 import { precontractualRouter } from './src/routes/precontractual.ts';
 import { closureRouter } from './src/routes/closure.ts';
+import { notificationsRouter } from './src/routes/notifications.ts';
+import { servantWorkspaceRouter } from './src/routes/servant-workspace.ts';
+import { startNativeNotificationScheduler } from './src/services/native-notifications.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -134,6 +137,12 @@ async function startServer() {
   // Rutas de Cierre Final: Dashboard Ejecutivo 360°, Expediente Foliado CGE, Modificaciones (Arts. 85-89) y Terminación (Arts. 92-95)
   app.use('/api/closure', closureRouter);
 
+  // Rutas del Centro Nativo de Mensajes, Alertas, Web Push (VAPID) y Calendario .ics
+  app.use('/api/notifications', notificationsRouter);
+
+  // Rutas dedicadas del módulo "Mi Puesto" (Funcionarios Públicos: Expediente-céntrico, Calculadoras, 3 Cubetas, Control Interno y ZIP CGE)
+  app.use('/api/servant', servantWorkspaceRouter);
+
   if (process.env['NODE_ENV'] !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -156,8 +165,11 @@ async function startServer() {
     );
   });
 
+  const stopScheduler = startNativeNotificationScheduler();
+
   const gracefulShutdown = (signal: string) => {
     console.log(`[${appName}] Señal ${signal} recibida. Cerrando servidor ordenadamente…`);
+    stopScheduler();
     server.close(async () => {
       try {
         await closeDatabasePool();

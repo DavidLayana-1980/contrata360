@@ -229,3 +229,57 @@ export const DOC_TYPES: Array<{ code: string; label: string }> = [
   { code: 'CONTRATO', label: 'Minuta / Contrato' },
   { code: 'ACTA_RECEPCION', label: 'Acta de Entrega-Recepción' },
 ];
+
+export interface ProcessJustifiedExceptionRecord {
+  id: string;
+  phase: string;
+  stepCode: string;
+  stepLabel: string;
+  reason: string;
+  legalBasis: string;
+  evidenceRef?: string | null;
+  recordedByUserId: number;
+  recordedByName: string;
+  recordedAt: string;
+}
+
+export interface ProcessCalculatorSnapshotRecord {
+  calculatorId: string;
+  label: string;
+  inputs: Record<string, unknown>;
+  outputs: Record<string, unknown>;
+  formulaSummary: string;
+  appliedByUserId: number;
+  appliedByName: string;
+  appliedAt: string;
+}
+
+export interface ProcessSourceOfTruth {
+  versionNumber?: number;
+  executionDays?: number | null;
+  executionDayType?: 'HABILES' | 'CALENDARIO';
+  budgetPartida?: string | null;
+  budgetCertNumber?: string | null;
+  budgetCertAmountUsd?: number | null;
+  pacItemCode?: string | null;
+  advancePct?: number | null;
+  awardedAmountUsd?: number | null;
+  contractAmountUsd?: number | null;
+  contractNumber?: string | null;
+  supplierLegalRep?: string | null;
+  requestingUnitName?: string | null;
+  requestingUnitLead?: string | null;
+  requestingUnitLeadCedula?: string | null;
+  commissionLead?: string | null;
+  contractAdminName?: string | null;
+  contractAdminCedula?: string | null;
+  receptionRequestedAt?: string | null;
+  receptionDeadlineDays?: number | null;
+  conflictOfInterestDeclaredAt?: string | null;
+  conflictOfInterestDeclaredBy?: string | null;
+  customMetadata?: Record<string, string>;
+  justifiedExceptions?: ProcessJustifiedExceptionRecord[];
+  calculatorSnapshots?: Record<string, ProcessCalculatorSnapshotRecord>;
+  lastEditedAt?: string | null;
+  lastEditedPhase?: string | null;
+}

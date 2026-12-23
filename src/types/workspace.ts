@@ -6,6 +6,25 @@ export type OperatingMode =
 
 export type ComputedDocStatus = 'VALID' | 'EXPIRING_SOON' | 'EXPIRED' | 'MISSING' | 'NOT_APPLICABLE';
 
+export interface ServantInstitutionProfile {
+  entityName?: string;
+  entityRuc?: string;
+  siglas?: string;
+  ubicacionCompleta?: string;
+  maximaAutoridad?: string;
+  cargoMaximaAutoridad?: string;
+  correlativoPrefix?: string;
+  jobTitle?: string;
+  defaultRoleCode?: string;
+  headerTitle?: string;
+  footerText?: string;
+  pieAmountUsd?: number;
+  pieFiscalYear?: number;
+  localHolidays?: string[];
+  customEntityVariables?: Record<string, string>;
+  lopdpConsentAcceptedAt?: string | null;
+}
+
 export interface WorkspaceUser {
   id: number;
   uid: string;
@@ -15,6 +34,7 @@ export interface WorkspaceUser {
   defaultMode: OperatingMode;
   sercopCertNumber: string | null;
   sercopCertExpiresAt: string | null;
+  institutionProfile?: ServantInstitutionProfile;
 }
 
 export interface TenantAreaConfig {
@@ -213,7 +233,15 @@ export const MODE_LABELS: Record<OperatingMode, string> = {
 };
 
 export const INDIVIDUAL_ROLES = [
-  { code: 'ADMINISTRADOR_CONTRATO', label: 'Administrador de Contrato' },
   { code: 'REQUIRENTE', label: 'Área Requirente' },
   { code: 'COMPRAS_PUBLICAS', label: 'Compras Públicas' },
+  { code: 'COMISION_TECNICA', label: 'Comisión Técnica / Delegado' },
+  { code: 'ADMINISTRADOR_CONTRATO', label: 'Administrador de Contrato' },
+  { code: 'FINANCIERO_PRESUPUESTO', label: 'Financiero / Presupuesto / Contabilidad' },
+  { code: 'JURIDICO', label: 'Jurídico / Procuraduría' },
+  { code: 'MAXIMA_AUTORIDAD', label: 'Máxima Autoridad / Delegado' },
+  { code: 'FISCALIZADOR', label: 'Fiscalizador de Obra' },
+  { code: 'GUARDALMACEN_BODEGA', label: 'Guardalmacén / Bodega' },
+  { code: 'TECNICO_RECEPCION', label: 'Técnico No Interviniente (Recepción)' },
+  { code: 'AUDITORIA_INTERNA', label: 'Control Interno / Auditoría (Solo lectura)' },
 ] as const;
