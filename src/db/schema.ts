@@ -380,6 +380,97 @@ export const dossierIntegrityStatusEnum = pgEnum('dossier_integrity_status', [
 // 1. IDENTIDAD, SESIONES REVOCABLES Y MULTI-TENANCY CONFIGURABLE POR ENTIDAD
 // ============================================================================
 
+export interface ServantInstitutionProfile {
+  entityName?: string;
+  entityRuc?: string;
+  siglas?: string;
+  ubicacionCompleta?: string;
+  maximaAutoridad?: string;
+  cargoMaximaAutoridad?: string;
+  correlativoPrefix?: string;
+  jobTitle?: string;
+  defaultRoleCode?: string;
+  headerTitle?: string;
+  footerText?: string;
+  pieAmountUsd?: number;
+  pieFiscalYear?: number;
+  localHolidays?: string[];
+  customEntityVariables?: Record<string, string>;
+  lopdpConsentAcceptedAt?: string | null;
+}
+
+export interface ProcessJustifiedExceptionRecord {
+  id: string;
+  phase: string;
+  stepCode: string;
+  stepLabel: string;
+  reason: string;
+  legalBasis: string;
+  evidenceRef?: string | null;
+  recordedByUserId: number;
+  recordedByName: string;
+  recordedAt: string;
+}
+
+export interface ProcessCalculatorSnapshotRecord {
+  calculatorId: string;
+  label: string;
+  inputs: Record<string, unknown>;
+  outputs: Record<string, unknown>;
+  formulaSummary: string;
+  appliedByUserId: number;
+  appliedByName: string;
+  appliedAt: string;
+}
+
+export interface ProcessSourceOfTruth {
+  versionNumber?: number;
+  executionDays?: number | null;
+  executionDayType?: 'HABILES' | 'CALENDARIO';
+  budgetPartida?: string | null;
+  budgetCertNumber?: string | null;
+  budgetCertAmountUsd?: number | null;
+  pacItemCode?: string | null;
+  advancePct?: number | null;
+  awardedAmountUsd?: number | null;
+  contractAmountUsd?: number | null;
+  contractNumber?: string | null;
+  supplierLegalRep?: string | null;
+  requestingUnitName?: string | null;
+  requestingUnitLead?: string | null;
+  requestingUnitLeadCedula?: string | null;
+  commissionLead?: string | null;
+  contractAdminName?: string | null;
+  contractAdminCedula?: string | null;
+  receptionRequestedAt?: string | null;
+  receptionDeadlineDays?: number | null;
+  conflictOfInterestDeclaredAt?: string | null;
+  conflictOfInterestDeclaredBy?: string | null;
+  customMetadata?: Record<string, string>;
+  justifiedExceptions?: ProcessJustifiedExceptionRecord[];
+  calculatorSnapshots?: Record<string, ProcessCalculatorSnapshotRecord>;
+  lastEditedAt?: string | null;
+  lastEditedPhase?: string | null;
+}
+
+export interface TemplateReconciliationBucketItem {
+  variable: string;
+  domain: string;
+  label: string;
+  suggestedClause?: string;
+  mappedSource?: string;
+}
+
+export interface TemplateReconciliationSnapshot {
+  conciledRequired?: TemplateReconciliationBucketItem[];
+  missingRequired?: TemplateReconciliationBucketItem[];
+  entityCustom?: TemplateReconciliationBucketItem[];
+  renderMode?: 'DIRECT_XML_INJECTION' | 'ASSISTED_STRUCTURED_DRAFT';
+  structuralNote?: string;
+  customMappings?: Record<string, string>;
+  reconciledAt?: string;
+}
+
 export const users = pgTable(
   'users',
   {
@@ -393,6 +484,10 @@ export const users = pgTable(
     sercopCertNumber: text('sercop_cert_number'),
     sercopCertExpiresAt: timestamp('sercop_cert_expires_at'),
     defaultMode: userOperatingModeEnum('default_mode').notNull().default('ENTITY_MULTIAREA'),
+    institutionProfileJson: jsonb('institution_profile_json')
+      .$type<ServantInstitutionProfile>()
+      .notNull()
+      .default({}),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -855,6 +950,14 @@ export const processes = pgTable(
       .default('0.00'),
     contractSignedAt: timestamp('contract_signed_at'),
     requiresSercop04Retention: boolean('requires_sercop_04_retention').notNull().default(false),
+    sourceOfTruthJson: jsonb('source_of_truth_json')
+      .$type<ProcessSourceOfTruth>()
+      .notNull()
+      .default({}),
+    frozenTemplateVersionMapJson: jsonb('frozen_template_version_map_json')
+      .$type<Record<string, { templateId: number; templateVersion: number; frozenAt: string }>>()
+      .notNull()
+      .default({}),
     status: text('status').notNull().default('ACTIVE'), // ACTIVE | AWARDED | IN_EXECUTION | COMPLETED | DESIERTO_* | CANCELADO_ART34 | ANULADO_ERROR_PROCEDIMIENTO
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -994,6 +1097,10 @@ export const documentTemplates = pgTable(
     isOfficialSercopInalterable: boolean('is_official_sercop_inalterable').notNull().default(false),
     storageKey: text('storage_key'),
     mappedVariables: jsonb('mapped_variables').$type<string[]>().notNull().default([]),
+    reconciliationJson: jsonb('reconciliation_json')
+      .$type<TemplateReconciliationSnapshot>()
+      .notNull()
+      .default({}),
     antivirusStatus: antivirusStatusEnum('antivirus_status').notNull().default('PASS'),
     antivirusFindings: jsonb('antivirus_findings')
       .$type<Array<{ severity: string; code: string; message: string; citation?: string }>>()
@@ -1020,6 +1127,12 @@ export const processDocuments = pgTable(
     storageKey: text('storage_key').notNull(),
     sha256Hash: text('sha256_hash').notNull(),
     version: integer('version').notNull().default(1),
+    lifecycleState: text('lifecycle_state').notNull().default('DRAFT'), // DRAFT | FINALIZED | SIGNED
+    templateVersionUsed: integer('template_version_used'),
+    sourceOfTruthVersionAtGen: integer('source_of_truth_version_at_gen').notNull().default(1),
+    isOutdatedAgainstTruth: boolean('is_outdated_against_truth').notNull().default(false),
+    watermarkApplied: boolean('watermark_applied').notNull().default(false),
+    firmaEcReportJson: jsonb('firma_ec_report_json').$type<FirmaEcFileVerificationItem | null>(),
     visibility: documentVisibilityEnum('visibility').notNull().default('PRIVATE_ORG'),
     hasElectronicSignature: boolean('has_electronic_signature').notNull().default(false),
     uploadedByUserId: integer('uploaded_by_user_id').references(() => users.id),
@@ -2570,3 +2683,65 @@ export const precontractualBidsRelations = relations(precontractualBids, ({ one,
   }),
   convalidations: many(precontractualConvalidations),
 }));
+
+// ============================================================================
+// 19. CONTROL INTERNO / AUDITORÍA Y BITÁCORA FORENSE POR EXPEDIENTE (MI PUESTO)
+// ============================================================================
+
+export const processAuditObservations = pgTable(
+  'process_audit_observations',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    documentId: integer('document_id').references(() => processDocuments.id, {
+      onDelete: 'set null',
+    }),
+    documentRefLabel: text('document_ref_label').notNull().default('Expediente general'),
+    fieldRef: text('field_ref').notNull().default(''),
+    severity: text('severity').notNull().default('FORMAL_WARNING'), // INFO | FORMAL_WARNING | CGE_MATERIAL_RISK
+    status: text('status').notNull().default('OPEN'), // OPEN | RESOLVED_IN_PHASE | ACCEPTED_EXCEPTION
+    title: text('title').notNull(),
+    detail: text('detail').notNull(),
+    authorityJustification: text('authority_justification'),
+    selfControlAlertNci401: boolean('self_control_alert_nci401').notNull().default(false),
+    createdByUserId: integer('created_by_user_id')
+      .references(() => users.id)
+      .notNull(),
+    createdByName: text('created_by_name').notNull(),
+    createdByRole: text('created_by_role').notNull().default('Control Interno / Auditoría'),
+    resolvedByUserId: integer('resolved_by_user_id').references(() => users.id),
+    resolvedAt: timestamp('resolved_at'),
+    referenceFileSha256: text('reference_file_sha256'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_proc_audit_obs_proc').on(table.processId, table.status),
+    index('idx_proc_audit_obs_created').on(table.processId, table.createdAt),
+  ],
+);
+
+export const processAuditTrail = pgTable(
+  'process_audit_trail',
+  {
+    id: serial('id').primaryKey(),
+    processId: integer('process_id')
+      .references(() => processes.id, { onDelete: 'cascade' })
+      .notNull(),
+    expedienteCode: text('expediente_code').notNull(),
+    documentoIdRef: text('documento_id_ref'),
+    versionLabel: text('version_label').notNull().default('1.0'),
+    actorUserId: integer('actor_user_id').references(() => users.id),
+    actorIdCode: text('actor_id_code').notNull(),
+    rolEnExpediente: text('rol_en_expediente').notNull(),
+    accion: text('accion').notNull(),
+    detalle: text('detalle').notNull(),
+    hashReferenciaArchivo: text('hash_referencia_archivo'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_proc_audit_trail_proc_time').on(table.processId, table.createdAt),
+  ],
+);

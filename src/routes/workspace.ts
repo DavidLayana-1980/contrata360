@@ -74,6 +74,32 @@ const areaCodeSchema = z.enum([
   'PROVEEDOR_FINANCIERO',
 ]);
 
+const institutionProfileSchema = z
+  .object({
+    entityName: z.string().trim().max(200).optional(),
+    entityRuc: z
+      .string()
+      .trim()
+      .transform((v) => v.replace(/\D/g, ''))
+      .refine((v) => v === '' || /^\d{13}$/.test(v), 'El RUC institucional debe tener 13 dígitos.')
+      .optional(),
+    siglas: z.string().trim().max(32).optional(),
+    ubicacionCompleta: z.string().trim().max(260).optional(),
+    maximaAutoridad: z.string().trim().max(160).optional(),
+    cargoMaximaAutoridad: z.string().trim().max(160).optional(),
+    correlativoPrefix: z.string().trim().max(48).optional(),
+    jobTitle: z.string().trim().max(140).optional(),
+    defaultRoleCode: z.string().trim().max(60).optional(),
+    headerTitle: z.string().trim().max(180).optional(),
+    footerText: z.string().trim().max(240).optional(),
+    pieAmountUsd: z.number().positive().max(999_999_999_999).optional(),
+    pieFiscalYear: z.number().int().min(2020).max(2040).optional(),
+    localHolidays: z.array(z.string().regex(/^\d{4}-\d{2}-\d{2}$/)).max(60).optional(),
+    customEntityVariables: z.record(z.string(), z.string().max(400)).optional(),
+    lopdpConsentAcceptedAt: z.string().datetime().nullable().optional(),
+  })
+  .optional();
+
 const updateProfileSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
   cedula: z
@@ -85,6 +111,7 @@ const updateProfileSchema = z.object({
   defaultMode: operatingModeSchema.optional(),
   sercopCertNumber: z.string().trim().max(60).nullable().optional(),
   sercopCertExpiresAt: z.string().datetime().nullable().optional(),
+  institutionProfile: institutionProfileSchema,
 });
 
 const createOrganizationSchema = z.object({
@@ -327,6 +354,7 @@ workspaceRouter.get('/bootstrap', async (req: AuthRequest, res) => {
         defaultMode: dbUser.defaultMode,
         sercopCertNumber: dbUser.sercopCertNumber,
         sercopCertExpiresAt: dbUser.sercopCertExpiresAt?.toISOString() ?? null,
+        institutionProfile: dbUser.institutionProfileJson ?? {},
       },
       activeContext: {
         mode,
@@ -560,6 +588,14 @@ workspaceRouter.patch('/profile', async (req: AuthRequest, res) => {
       }
     }
 
+    const mergedInstitutionProfile =
+      data.institutionProfile !== undefined
+        ? {
+            ...(dbUser.institutionProfileJson ?? {}),
+            ...data.institutionProfile,
+          }
+        : undefined;
+
     const [updated] = await db
       .update(users)
       .set({
@@ -573,6 +609,9 @@ workspaceRouter.patch('/profile', async (req: AuthRequest, res) => {
                 ? new Date(data.sercopCertExpiresAt)
                 : null,
             }
+          : {}),
+        ...(mergedInstitutionProfile !== undefined
+          ? { institutionProfileJson: mergedInstitutionProfile }
           : {}),
         updatedAt: new Date(),
       })

@@ -4,6 +4,7 @@ import {
   BookOpenCheck,
   Briefcase,
   Building2,
+  Calculator,
   CalendarRange,
   ClipboardCheck,
   CreditCard,
@@ -11,11 +12,14 @@ import {
   FileCode2,
   FileSignature,
   FolderArchive,
+  FolderOpen,
   Gavel,
   GitMerge,
+  Home,
   Layers,
   LayoutDashboard,
   Radar,
+  Settings,
   ShieldCheck,
   Users,
   X,
@@ -29,6 +33,12 @@ import {
 } from '../types/workspace.ts';
 
 export type WorkspaceSection =
+  | 'servant_home'
+  | 'servant_expedientes'
+  | 'servant_calculators'
+  | 'servant_templates'
+  | 'servant_profile'
+  | 'servant_billing'
   | 'closure'
   | 'mode'
   | 'roles'
@@ -76,6 +86,139 @@ export function WorkspaceSidebar({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mobileOpen, onCloseMobile]);
+
+  const handleSelect = (section: WorkspaceSection) => {
+    onSelectSection(section);
+    onCloseMobile();
+  };
+
+  // ============================================================================
+  // MENÚ LATERAL EXCLUSIVO Y LIMPIO PARA "MI PUESTO" (INDIVIDUAL_SERVANT)
+  // Sin selector de otros módulos ni ruido comercial
+  // ============================================================================
+  if (mode === 'INDIVIDUAL_SERVANT') {
+    const servantNav: Array<{
+      id: WorkspaceSection;
+      label: string;
+      icon: typeof Home;
+    }> = [
+      { id: 'servant_home', label: 'Inicio / Mis Procesos', icon: Home },
+      { id: 'servant_expedientes', label: 'Expedientes', icon: FolderOpen },
+      { id: 'servant_calculators', label: 'Calculadoras', icon: Calculator },
+      { id: 'servant_templates', label: 'Formatos y Plantillas', icon: FileCode2 },
+    ];
+
+    const entitySubtitle =
+      data.user.institutionProfile?.siglas ||
+      data.user.institutionProfile?.entityName ||
+      'Mi Puesto · Funcionario Público';
+
+    const servantSidebarContent = (
+      <div className="flex h-full flex-col bg-ec-blue-950 text-white">
+        <div className="ec-tricolor-strip shrink-0" aria-hidden="true" />
+
+        <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Contrata360Mark className="h-8 w-8 shrink-0" />
+            <div className="min-w-0">
+              <span className="block truncate text-base font-bold tracking-tight text-white whitespace-nowrap">
+                {appConfig.appName}
+              </span>
+              <span className="block truncate text-[11px] font-medium text-blue-200/80">
+                {entitySubtitle}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onCloseMobile}
+            aria-label="Cerrar menú de navegación"
+            className="inline-flex h-10 w-10 items-center justify-center rounded-md text-slate-300 hover:bg-white/10 hover:text-white lg:hidden"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <nav
+          className="flex-1 space-y-1.5 overflow-y-auto px-3 py-5"
+          aria-label="Navegación principal Mi Puesto"
+        >
+          {servantNav.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleSelect(item.id)}
+                className={`flex min-h-[44px] w-full items-center gap-3 rounded-md px-3.5 py-2.5 text-left text-sm transition-colors ${
+                  isActive
+                    ? 'bg-ec-blue-700 font-semibold text-white'
+                    : 'text-blue-100/85 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${
+                    isActive ? 'text-ec-gold-500' : 'text-blue-200/75'
+                  }`}
+                />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-white/10 px-3 py-4">
+          <p className="px-3 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-blue-200/60">
+            Configuración
+          </p>
+          <button
+            type="button"
+            onClick={() => handleSelect('servant_profile')}
+            className={`flex min-h-[42px] w-full items-center gap-3 rounded-md px-3.5 py-2 text-left text-sm transition-colors ${
+              activeSection === 'servant_profile'
+                ? 'bg-ec-blue-700 font-semibold text-white'
+                : 'text-blue-100/85 hover:bg-white/10 hover:text-white'
+            }`}
+          >
+            <Settings
+              className={`h-4 w-4 shrink-0 ${
+                activeSection === 'servant_profile' ? 'text-ec-gold-500' : 'text-blue-200/75'
+              }`}
+            />
+            <span className="truncate">Mi Perfil y Entidad</span>
+          </button>
+        </div>
+      </div>
+    );
+
+    return (
+      <>
+        <aside className="hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-64 lg:shrink-0 lg:flex-col">
+          {servantSidebarContent}
+        </aside>
+
+        {mobileOpen && (
+          <div
+            className="fixed inset-0 z-50 flex lg:hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Menú de navegación"
+          >
+            <div
+              className="fixed inset-0 bg-ec-blue-950/60 backdrop-blur-[1px] transition-opacity"
+              onClick={onCloseMobile}
+              aria-hidden="true"
+            />
+            <div className="relative z-10 flex h-full w-72 max-w-[85vw] flex-col shadow-2xl">
+              {servantSidebarContent}
+            </div>
+          </div>
+        )}
+      </>
+    );
+  }
 
   const selectableOrgs =
     mode === 'ENTITY_MULTIAREA'
@@ -177,7 +320,7 @@ export function WorkspaceSidebar({
       icon: FileSignature,
       meta: 'DE 461',
     },
-    ...(mode === 'ENTITY_MULTIAREA' || mode === 'INDIVIDUAL_SERVANT'
+    ...(mode === 'ENTITY_MULTIAREA'
       ? [
           {
             id: 'governance' as const,
@@ -222,11 +365,6 @@ export function WorkspaceSidebar({
       meta: `${enabledModulesCount} mód.`,
     },
   ];
-
-  const handleSelect = (section: WorkspaceSection) => {
-    onSelectSection(section);
-    onCloseMobile();
-  };
 
   const sidebarContent = (
     <div className="flex h-full flex-col bg-ec-blue-950 text-white">
@@ -273,10 +411,9 @@ export function WorkspaceSidebar({
           </select>
         </div>
 
-        {mode !== 'INDIVIDUAL_SERVANT' && (
-          <div>
-            <label
-              htmlFor="sidebar-org-select"
+        <div>
+          <label
+            htmlFor="sidebar-org-select"
               className="block text-xs font-medium text-blue-200/90"
             >
               {mode === 'CONSULTANT_MULTI_RUC'
@@ -307,8 +444,7 @@ export function WorkspaceSidebar({
                 Sin RUC activo. Registrar en Entorno →
               </button>
             )}
-          </div>
-        )}
+        </div>
       </div>
 
       <nav

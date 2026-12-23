@@ -1,13 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Briefcase,
   Building2,
+  Calculator,
+  ChevronDown,
   ClipboardCheck,
+  CreditCard,
   FileCheck2,
+  FileCode2,
+  FolderOpen,
+  Home,
   LayoutDashboard,
   LogOut,
   Menu,
+  Settings,
+  UserCircle2,
 } from 'lucide-react';
 import {
   AuthPortalsScreen,
@@ -28,12 +35,24 @@ import { PreparatoryPlanningPanel } from './components/PreparatoryPlanningPanel.
 import { PrecontractualCommissionPanel } from './components/PrecontractualCommissionPanel.tsx';
 import { ProcessesPanel } from './components/ProcessesPanel.tsx';
 import { RadarPanel } from './components/RadarPanel.tsx';
+import { ServantBillingPanel } from './components/ServantBillingPanel.tsx';
+import {
+  ServantCalculatorsPanel,
+  type CalculatorTabId,
+} from './components/ServantCalculatorsPanel.tsx';
+import { ServantDashboardPanel } from './components/ServantDashboardPanel.tsx';
+import {
+  ServantExpedientesPanel,
+  type ExpedienteTabId,
+} from './components/ServantExpedientesPanel.tsx';
+import { ServantProfileEntityPanel } from './components/ServantProfileEntityPanel.tsx';
+import { ServantTemplatesPanel } from './components/ServantTemplatesPanel.tsx';
 import { SupplierWorkspacePanel } from './components/SupplierWorkspacePanel.tsx';
 import { TemplatesAntivirusPanel } from './components/TemplatesAntivirusPanel.tsx';
+import { NotificationCenterBell } from './components/NotificationCenterBell.tsx';
 import { WorkspaceSidebar, type WorkspaceSection } from './components/WorkspaceSidebar.tsx';
 import { appConfig } from './lib/config.ts';
 import {
-  auth,
   authFetch,
   getLocalSession,
   logOut,
@@ -41,14 +60,29 @@ import {
   restoreSessionFromCookie,
   subscribeLocalSession,
   type LocalClientSession,
-} from './lib/firebase.ts';
+} from './lib/session-client.ts';
 import {
   MODE_LABELS,
   type OperatingMode,
   type WorkspaceBootstrap,
 } from './types/workspace.ts';
 
+const SERVANT_SECTIONS = new Set<WorkspaceSection>([
+  'servant_home',
+  'servant_expedientes',
+  'servant_calculators',
+  'servant_templates',
+  'servant_profile',
+  'servant_billing',
+]);
+
 const SECTION_LABELS: Record<WorkspaceSection, string> = {
+  servant_home: 'Inicio / Mis Procesos',
+  servant_expedientes: 'Expedientes',
+  servant_calculators: 'Calculadoras de Contratación Pública',
+  servant_templates: 'Formatos y Plantillas',
+  servant_profile: 'Mi Perfil y Entidad',
+  servant_billing: 'Mi Plan y Facturación',
   closure: 'Dashboard Ejecutivo 360°, Expediente Foliado CGE y Cierre',
   mode: 'Entorno, Perfil y Modalidad',
   roles: 'Consola Central de Roles y Delegación',
@@ -69,13 +103,10 @@ const SECTION_LABELS: Record<WorkspaceSection, string> = {
 };
 
 export default function App() {
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [localSession, setLocalSessionState] = useState<LocalClientSession | null>(() =>
     getLocalSession(),
   );
-  const [cookieChecked, setCookieChecked] = useState(() => Boolean(getLocalSession()));
-  const [firebaseChecked, setFirebaseChecked] = useState(() => !auth);
-  const authReady = cookieChecked && firebaseChecked;
+  const [authReady, setAuthReady] = useState(() => Boolean(getLocalSession()));
 
   const [workspace, setWorkspace] = useState<WorkspaceBootstrap | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
@@ -87,9 +118,37 @@ export default function App() {
   const [selectedOrgId, setSelectedOrgId] = useState<number | null | undefined>(undefined);
   const [selectedRole, setSelectedRole] = useState<string>('ADMINISTRADOR_CONTRATO');
   const [pendingProcessId, setPendingProcessId] = useState<number | null>(null);
+  const [pendingExpedienteTab, setPendingExpedienteTab] = useState<ExpedienteTabId | null>(null);
+  const [pendingExpedienteModal, setPendingExpedienteModal] = useState<
+    'CREATE' | 'LINK_CODE' | null
+  >(null);
+  const [pendingCalculator, setPendingCalculator] = useState<{
+    calcId: CalculatorTabId;
+    processId: number | null;
+  } | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const isAuthenticated = Boolean(localSession || firebaseUser);
+  const isAuthenticated = Boolean(localSession);
+
+  useEffect(() => {
+    if (!userMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (userMenuRef.current && !userMenuRef.current.contains(event.target as Node)) {
+        setUserMenuOpen(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setUserMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [userMenuOpen]);
 
   const fetchWorkspace = useCallback(
     async (override?: { mode?: OperatingMode; orgId?: number | null; role?: string }) => {
@@ -118,6 +177,11 @@ export default function App() {
         if (payload.activeContext.activeRoleScope) {
           setSelectedRole(payload.activeContext.activeRoleScope);
         }
+
+        // Si el usuario está en Mi Puesto (INDIVIDUAL_SERVANT), garantizar aterrizaje limpio en sus vistas
+        if (payload.activeContext.mode === 'INDIVIDUAL_SERVANT') {
+          setActiveSection((prev) => (SERVANT_SECTIONS.has(prev) ? prev : 'servant_home'));
+        }
       } catch (err: unknown) {
         setErrorMessage(err instanceof Error ? err.message : 'Error cargando el entorno.');
       } finally {
@@ -131,50 +195,33 @@ export default function App() {
   useEffect(() => {
     const unsub = subscribeLocalSession((session) => {
       setLocalSessionState(session);
-      if (!session && !firebaseUser) {
+      if (!session) {
         setWorkspace(null);
         setSelectedMode(undefined);
         setSelectedOrgId(undefined);
         setPendingProcessId(null);
+        setUserMenuOpen(false);
       }
     });
     return unsub;
-  }, [firebaseUser]);
+  }, []);
 
   // Restaura sesión desde cookie HttpOnly al recargar la página
   useEffect(() => {
     if (getLocalSession()) {
-      setCookieChecked(true);
+      setAuthReady(true);
       return;
     }
     let active = true;
     void restoreSessionFromCookie().finally(() => {
-      if (active) setCookieChecked(true);
+      if (active) setAuthReady(true);
     });
     return () => {
       active = false;
     };
   }, []);
 
-  // Suscripción opcional a Firebase Auth (solo cuando Firebase tiene configuración válida)
-  useEffect(() => {
-    if (!auth) {
-      setFirebaseChecked(true);
-      return;
-    }
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setFirebaseChecked(true);
-      if (!user && !getLocalSession()) {
-        setWorkspace(null);
-        setSelectedMode(undefined);
-        setSelectedOrgId(undefined);
-      }
-    });
-    return () => unsub();
-  }, []);
-
-  // Carga automática cuando existe sesión restaurada (cookie HttpOnly o Google SSO)
+  // Carga automática cuando existe sesión restaurada desde cookie HttpOnly
   useEffect(() => {
     if (authReady && isAuthenticated && !workspace && !loadingWorkspace) {
       void fetchWorkspace();
@@ -190,13 +237,18 @@ export default function App() {
     }
     setNoticeMessage(ctx.grantWarning ?? null);
 
-    if (ctx.redirectedProcessId) {
+    if (ctx.defaultMode === 'INDIVIDUAL_SERVANT') {
+      if (ctx.redirectedProcessId) {
+        setPendingProcessId(ctx.redirectedProcessId);
+        setActiveSection('servant_expedientes');
+      } else {
+        setActiveSection('servant_home');
+      }
+    } else if (ctx.redirectedProcessId) {
       setPendingProcessId(ctx.redirectedProcessId);
       setActiveSection('processes');
     } else if (ctx.defaultMode === 'ENTITY_MULTIAREA') {
       setActiveSection('roles');
-    } else if (ctx.defaultMode === 'INDIVIDUAL_SERVANT') {
-      setActiveSection('processes');
     } else if (ctx.defaultMode === 'SUPPLIER' || ctx.defaultMode === 'CONSULTANT_MULTI_RUC') {
       setActiveSection('supplier');
     } else {
@@ -213,18 +265,30 @@ export default function App() {
   const handleChangeMode = (nextMode: OperatingMode) => {
     setSelectedMode(nextMode);
     setSelectedOrgId(null);
-    if (
-      (activeSection === 'roles' || activeSection === 'analytics' || activeSection === 'policies') &&
-      nextMode !== 'ENTITY_MULTIAREA'
-    ) {
-      setActiveSection('mode');
-    }
-    if (
-      activeSection === 'supplier' &&
-      nextMode !== 'SUPPLIER' &&
-      nextMode !== 'CONSULTANT_MULTI_RUC'
-    ) {
-      setActiveSection('mode');
+    if (nextMode === 'INDIVIDUAL_SERVANT') {
+      setActiveSection('servant_home');
+    } else if (SERVANT_SECTIONS.has(activeSection)) {
+      setActiveSection(
+        nextMode === 'ENTITY_MULTIAREA'
+          ? 'roles'
+          : nextMode === 'SUPPLIER' || nextMode === 'CONSULTANT_MULTI_RUC'
+            ? 'supplier'
+            : 'mode',
+      );
+    } else {
+      if (
+        (activeSection === 'roles' || activeSection === 'analytics' || activeSection === 'policies') &&
+        nextMode !== 'ENTITY_MULTIAREA'
+      ) {
+        setActiveSection('mode');
+      }
+      if (
+        activeSection === 'supplier' &&
+        nextMode !== 'SUPPLIER' &&
+        nextMode !== 'CONSULTANT_MULTI_RUC'
+      ) {
+        setActiveSection('mode');
+      }
     }
     void fetchWorkspace({ mode: nextMode, orgId: null });
   };
@@ -257,30 +321,36 @@ export default function App() {
   const displayName =
     localSession?.user.fullName ||
     localSession?.user.email ||
-    firebaseUser?.displayName ||
-    firebaseUser?.email ||
     'Usuario';
 
   const activeMode = workspace?.activeContext.mode;
+  const isIndividualServant = activeMode === 'INDIVIDUAL_SERVANT';
   const isSupplierMode = activeMode === 'SUPPLIER' || activeMode === 'CONSULTANT_MULTI_RUC';
 
   const mobileQuickNav: Array<{
     id: WorkspaceSection;
     label: string;
     icon: typeof ClipboardCheck;
-  }> = isSupplierMode
+  }> = isIndividualServant
     ? [
-        { id: 'supplier', label: 'Pliegos', icon: ClipboardCheck },
-        { id: 'onboarding', label: 'Documentos', icon: FileCheck2 },
-        { id: 'mode', label: 'RUCs', icon: Building2 },
-        { id: 'closure', label: 'Resumen', icon: LayoutDashboard },
+        { id: 'servant_home', label: 'Inicio', icon: Home },
+        { id: 'servant_expedientes', label: 'Expedientes', icon: FolderOpen },
+        { id: 'servant_calculators', label: 'Calculadoras', icon: Calculator },
+        { id: 'servant_templates', label: 'Formatos', icon: FileCode2 },
       ]
-    : [
-        { id: 'closure', label: 'Resumen', icon: LayoutDashboard },
-        { id: 'processes', label: 'Expedientes', icon: Briefcase },
-        { id: 'onboarding', label: 'Documentos', icon: FileCheck2 },
-        { id: 'mode', label: 'Entorno', icon: Building2 },
-      ];
+    : isSupplierMode
+      ? [
+          { id: 'supplier', label: 'Pliegos', icon: ClipboardCheck },
+          { id: 'onboarding', label: 'Documentos', icon: FileCheck2 },
+          { id: 'mode', label: 'RUCs', icon: Building2 },
+          { id: 'closure', label: 'Resumen', icon: LayoutDashboard },
+        ]
+      : [
+          { id: 'closure', label: 'Resumen', icon: LayoutDashboard },
+          { id: 'processes', label: 'Expedientes', icon: Briefcase },
+          { id: 'onboarding', label: 'Documentos', icon: FileCheck2 },
+          { id: 'mode', label: 'Entorno', icon: Building2 },
+        ];
 
   return (
     <div className="flex min-h-screen flex-col bg-ec-canvas text-ec-ink lg:flex-row">
@@ -312,7 +382,11 @@ export default function App() {
             )}
             <div className="min-w-0 truncate text-sm text-slate-600">
               <span className="hidden sm:inline">
-                {workspace ? MODE_LABELS[workspace.activeContext.mode] : appConfig.appName}
+                {isIndividualServant
+                  ? 'Mi Puesto'
+                  : workspace
+                    ? MODE_LABELS[workspace.activeContext.mode]
+                    : appConfig.appName}
               </span>
               <span className="mx-2 hidden text-slate-300 sm:inline" aria-hidden="true">
                 /
@@ -324,27 +398,115 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <span className="hidden text-xs font-medium text-slate-600 sm:inline whitespace-nowrap">
-              {displayName}
-            </span>
-            {localSession && (
-              <button
-                type="button"
-                onClick={() => void logOutAllDevices()}
-                title="Cerrar sesión en todos tus dispositivos"
-                className="hidden min-h-[38px] items-center rounded-md border border-ec-border bg-ec-canvas px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-ec-blue-50 hover:text-ec-blue-900 md:inline-flex whitespace-nowrap shrink-0"
-              >
-                Cerrar todas
-              </button>
+            <NotificationCenterBell organizationId={selectedOrgId ?? null} />
+
+            {isIndividualServant ? (
+              <div className="relative" ref={userMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setUserMenuOpen((prev) => !prev)}
+                  aria-expanded={userMenuOpen}
+                  aria-haspopup="menu"
+                  className="inline-flex min-h-[40px] items-center gap-2 rounded-md border border-ec-border bg-white px-3 py-1.5 text-xs font-semibold text-ec-blue-950 hover:bg-ec-blue-50 whitespace-nowrap shrink-0"
+                >
+                  <UserCircle2 className="h-4 w-4 text-ec-blue-800" />
+                  <span className="hidden max-w-[160px] truncate sm:inline">{displayName}</span>
+                  <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                </button>
+
+                {userMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 z-40 mt-2 w-60 rounded-lg border border-ec-border bg-white py-1.5 shadow-lg"
+                  >
+                    <div className="border-b border-slate-100 px-3.5 py-2">
+                      <p className="truncate text-xs font-bold text-ec-blue-950">{displayName}</p>
+                      <p className="truncate text-[11px] text-slate-500">
+                        {localSession?.user.email}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActiveSection('servant_billing');
+                        setUserMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-ec-blue-50 hover:text-ec-blue-950"
+                    >
+                      <CreditCard className="h-3.5 w-3.5 text-ec-blue-800" />
+                      <span>Mi Plan y Facturación</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActiveSection('servant_profile');
+                        setUserMenuOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-ec-blue-50 hover:text-ec-blue-950"
+                    >
+                      <Settings className="h-3.5 w-3.5 text-ec-blue-800" />
+                      <span>Mi Perfil y Entidad</span>
+                    </button>
+
+                    <div className="my-1 border-t border-slate-100" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        void logOutAllDevices();
+                      }}
+                      className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5 text-slate-500" />
+                      <span>Cerrar todas las sesiones</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setUserMenuOpen(false);
+                        void logOut();
+                      }}
+                      className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-semibold text-ec-red-700 hover:bg-ec-red-50"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      <span>Salir</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <span className="hidden text-xs font-medium text-slate-600 sm:inline whitespace-nowrap">
+                  {displayName}
+                </span>
+                {localSession && (
+                  <button
+                    type="button"
+                    onClick={() => void logOutAllDevices()}
+                    title="Cerrar sesión en todos tus dispositivos"
+                    className="hidden min-h-[38px] items-center rounded-md border border-ec-border bg-ec-canvas px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-ec-blue-50 hover:text-ec-blue-900 md:inline-flex whitespace-nowrap shrink-0"
+                  >
+                    Cerrar todas
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void logOut()}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-ec-border bg-white px-3 py-1.5 text-xs font-semibold text-ec-blue-900 hover:bg-ec-blue-50 whitespace-nowrap shrink-0"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>Salir</span>
+                </button>
+              </>
             )}
-            <button
-              type="button"
-              onClick={() => void logOut()}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-ec-border bg-white px-3 py-1.5 text-xs font-semibold text-ec-blue-900 hover:bg-ec-blue-50 whitespace-nowrap shrink-0"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Salir</span>
-            </button>
           </div>
         </header>
 
@@ -369,6 +531,65 @@ export default function App() {
             </div>
           ) : workspace ? (
             <>
+              {/* VISTAS DEDICADAS DE "MI PUESTO" (INDIVIDUAL_SERVANT) */}
+              {activeSection === 'servant_home' && (
+                <ServantDashboardPanel
+                  data={workspace}
+                  onOpenProcess={(processId, tab) => {
+                    setPendingProcessId(processId);
+                    setPendingExpedienteTab((tab as ExpedienteTabId) ?? null);
+                    setActiveSection('servant_expedientes');
+                  }}
+                  onCreateNewProcess={() => {
+                    setPendingExpedienteModal('CREATE');
+                    setActiveSection('servant_expedientes');
+                  }}
+                  onLinkAccessCode={() => {
+                    setPendingExpedienteModal('LINK_CODE');
+                    setActiveSection('servant_expedientes');
+                  }}
+                  onGoToSection={(sec) => {
+                    if (sec === 'processes') setActiveSection('servant_expedientes');
+                    if (sec === 'calculators') setActiveSection('servant_calculators');
+                    if (sec === 'templates') setActiveSection('servant_templates');
+                    if (sec === 'profile') setActiveSection('servant_profile');
+                  }}
+                />
+              )}
+              {activeSection === 'servant_expedientes' && (
+                <ServantExpedientesPanel
+                  data={workspace}
+                  initialProcessId={pendingProcessId}
+                  initialTab={pendingExpedienteTab}
+                  initialModal={pendingExpedienteModal}
+                  onClearInitialIntent={() => {
+                    setPendingProcessId(null);
+                    setPendingExpedienteTab(null);
+                    setPendingExpedienteModal(null);
+                  }}
+                  onOpenCalculator={(calcId, processId) => {
+                    setPendingCalculator({ calcId, processId });
+                    setActiveSection('servant_calculators');
+                  }}
+                />
+              )}
+              {activeSection === 'servant_calculators' && (
+                <ServantCalculatorsPanel
+                  data={workspace}
+                  initialCalculatorId={pendingCalculator?.calcId}
+                  initialProcessId={pendingCalculator?.processId ?? null}
+                />
+              )}
+              {activeSection === 'servant_templates' && <ServantTemplatesPanel />}
+              {activeSection === 'servant_profile' && (
+                <ServantProfileEntityPanel
+                  data={workspace}
+                  onRefresh={() => fetchWorkspace()}
+                />
+              )}
+              {activeSection === 'servant_billing' && <ServantBillingPanel data={workspace} />}
+
+              {/* VISTAS EXISTENTES DE LOS OTROS 3 MÓDULOS (INTACTAS) */}
               {activeSection === 'closure' && (
                 <ExecutiveClosurePanel
                   data={workspace}
