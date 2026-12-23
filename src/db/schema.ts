@@ -2685,6 +2685,67 @@ export const precontractualBidsRelations = relations(precontractualBids, ({ one,
 }));
 
 // ============================================================================
+// 18. CENTRO NATIVO DE MENSAJES, ALERTAS Y WEB PUSH (SIN APIS DE PAGO)
+// ============================================================================
+
+export const nativeNotifications = pgTable(
+  'native_notifications',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    organizationId: integer('organization_id').references(() => organizations.id, {
+      onDelete: 'cascade',
+    }),
+    dedupeKey: text('dedupe_key').notNull(),
+    sourceType: text('source_type').notNull().default('VAULT_EXPIRY'), // VAULT_EXPIRY | CONTRACT_GUARANTEE | PROCESS_TASK | SYSTEM
+    sourceEntityId: text('source_entity_id'),
+    severity: text('severity').notNull().default('WARNING'), // CRITICAL | WARNING | INFO
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    dueAt: timestamp('due_at'),
+    actionUrl: text('action_url'),
+    whatsappUrl: text('whatsapp_url'),
+    mailtoUrl: text('mailto_url'),
+    isRead: boolean('is_read').notNull().default(false),
+    readAt: timestamp('read_at'),
+    snoozedUntil: timestamp('snoozed_until'),
+    pushDeliveredAt: timestamp('push_delivered_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_native_notif_user_dedupe').on(table.userId, table.dedupeKey),
+    index('idx_native_notif_user_read').on(table.userId, table.isRead, table.createdAt),
+    index('idx_native_notif_org').on(table.organizationId, table.createdAt),
+  ],
+);
+
+export const webPushSubscriptions = pgTable(
+  'web_push_subscriptions',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    endpoint: text('endpoint').notNull(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    userAgent: text('user_agent'),
+    isActive: boolean('is_active').notNull().default(true),
+    lastDeliveredAt: timestamp('last_delivered_at'),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_web_push_user_endpoint').on(table.userId, table.endpoint),
+    index('idx_web_push_user_active').on(table.userId, table.isActive),
+  ],
+);
+
+// ============================================================================
 // 19. CONTROL INTERNO / AUDITORÍA Y BITÁCORA FORENSE POR EXPEDIENTE (MI PUESTO)
 // ============================================================================
 
